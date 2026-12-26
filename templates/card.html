@@ -1,0 +1,10 @@
+<li><a href="/works/{{ work.id }}">
+  <span class="title">{{ work.title }}</span>
+  {% if !work.folder.is_empty() %}<span class="folder">{{ work.folder }}</span>{% endif %}
+  <span class="pages">
+    {%- if work.finished() %}読了・{{ work.page_count }} ページ
+    {%- else if let Some(page) = work.page %}{{ page }} / {{ work.page_count }} ページ
+    {%- else %}{{ work.page_count }} ページ
+    {%- endif -%}
+  </span>
+</a></li>

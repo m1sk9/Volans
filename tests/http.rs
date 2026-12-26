@@ -1,0 +1,314 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, Response, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use shelf::library::Library;
+use shelf::scan::SETTLE_TIME;
+use shelf::store::Store;
+use shelf::web;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::sync::Arc;
+use std::time::SystemTime;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PORT: u16 = 4870;
+const FOLDER: &str = "<b>&book";
+
+struct App {
+    root: TempDir,
+    _data: TempDir,
+    library: Arc<Library>,
+    router: Router,
+}
+
+impl App {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        let folder = root.path().join(FOLDER);
+        fs::create_dir(&folder).unwrap();
+        for number in [1, 2, 10] {
+            fs::write(folder.join(format!("{number}.png")), png(number)).unwrap();
+        }
+        let store = Store::open(&data.path().join("shelf.db")).unwrap();
+        let library = Arc::new(Library::new(fs::canonicalize(root.path()).unwrap(), store));
+        let app = Self {
+            router: web::router(library.clone(), PORT),
+            root,
+            _data: data,
+            library,
+        };
+        app.rescan();
+        app
+    }
+
+    fn rescan(&self) {
+        self.library
+            .rescan_at(SystemTime::now() + SETTLE_TIME * 2)
+            .unwrap();
+    }
+
+    fn id(&self) -> String {
+        self.library.store().entries().unwrap()[0].id.clone()
+    }
+
+    async fn send(&self, request: Request<Body>) -> Response<Body> {
+        self.router.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn get(&self, path: &str) -> Response<Body> {
+        self.send(request(Method::GET, path).body(Body::empty()).unwrap())
+            .await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Response<Body> {
+        let request = request(Method::POST, path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        self.send(request).await
+    }
+
+    async fn state(&self) -> Value {
+        let response = self.get(&format!("/api/works/{}", self.id())).await;
+        serde_json::from_slice(&body(response).await).unwrap()
+    }
+}
+
+fn request(method: Method, path: &str) -> axum::http::request::Builder {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+}
+
+fn png(number: u32) -> Vec<u8> {
+    [b"\x89PNG\r\n\x1a\n", number.to_string().as_bytes()].concat()
+}
+
+async fn body(response: Response<Body>) -> Vec<u8> {
+    let body = response.into_body().collect().await.unwrap();
+    body.to_bytes().to_vec()
+}
+
+async fn text(response: Response<Body>) -> String {
+    String::from_utf8(body(response).await).unwrap()
+}
+
+#[tokio::test]
+async fn every_response_carries_the_security_headers() {
+    let app = App::new();
+    let id = app.id();
+    let mut responses = Vec::new();
+    for path in [
+        "/",
+        "/issues",
+        "/healthz",
+        "/favicon.ico",
+        "/static/style.css",
+        "/static/reader.js",
+        "/static/none.js",
+        "/no-such-route",
+        "/api/rescan",
+        &format!("/works/{id}"),
+        &format!("/api/works/{id}"),
+        &format!("/api/works/{id}/pages/1"),
+        &format!("/api/works/{id}/pages/99"),
+    ] {
+        responses.push(app.get(path).await);
+    }
+    let without_host = Request::get("/").body(Body::empty()).unwrap();
+    responses.push(app.send(without_host).await);
+
+    for response in responses {
+        let headers = response.headers();
+        assert_eq!(headers["cache-control"], "no-store, no-transform");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+        let csp = headers["content-security-policy"].to_str().unwrap();
+        assert!(csp.starts_with("default-src 'none'; script-src 'self';"));
+        assert!(!csp.contains("unsafe"));
+        assert!(!headers.contains_key("content-disposition"));
+    }
+}
+
+#[tokio::test]
+async fn pages_are_served_in_natural_order_with_the_detected_type() {
+    let app = App::new();
+    let id = app.id();
+    for (number, file) in [(1, 1), (2, 2), (3, 10)] {
+        let response = app.get(&format!("/api/works/{id}/pages/{number}")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(body(response).await, png(file));
+    }
+}
+
+#[tokio::test]
+async fn unknown_works_and_pages_are_not_found() {
+    let app = App::new();
+    let id = app.id();
+    for path in [
+        "/works/none".to_owned(),
+        "/api/works/none".to_owned(),
+        "/api/works/none/pages/1".to_owned(),
+        "/works/..%2F..%2Fetc%2Fpasswd".to_owned(),
+        "/static/..%2FCargo.toml".to_owned(),
+        format!("/api/works/{id}/pages/0"),
+        format!("/api/works/{id}/pages/4"),
+        format!("/api/works/{id}/pages/-1"),
+        format!("/api/works/{id}/pages/99999999999999999999"),
+        format!("/api/works/{id}/pages/1.png"),
+        format!("/api/works/{id}/pages/..%2F1.png"),
+    ] {
+        let status = app.get(&path).await.status();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_replaced_after_the_scan_is_not_served() {
+    let app = App::new();
+    let id = app.id();
+    let folder = app.root.path().join(FOLDER);
+    let outside = app.root.path().join("outside");
+    fs::write(&outside, png(0)).unwrap();
+    fs::write(folder.join("1.png"), "<script>alert(1)</script>").unwrap();
+    fs::remove_file(folder.join("2.png")).unwrap();
+    symlink(&outside, folder.join("2.png")).unwrap();
+    fs::remove_file(folder.join("10.png")).unwrap();
+
+    for number in 1..=3 {
+        let response = app.get(&format!("/api/works/{id}/pages/{number}")).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn the_position_and_direction_are_saved() {
+    let app = App::new();
+    assert_eq!(
+        app.state().await,
+        json!({"pageCount": 3, "page": 1, "direction": "rtl"})
+    );
+
+    let path = format!("/api/works/{}/progress", app.id());
+    for change in [json!({"page": 2}), json!({"direction": "ltr"})] {
+        let status = app.post(&path, change).await.status();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    assert_eq!(
+        app.state().await,
+        json!({"pageCount": 3, "page": 2, "direction": "ltr"})
+    );
+}
+
+#[tokio::test]
+async fn invalid_positions_are_refused() {
+    let app = App::new();
+    let path = format!("/api/works/{}/progress", app.id());
+    for change in [
+        json!({"page": 0}),
+        json!({"page": 4}),
+        json!({"page": -1}),
+        json!({"page": "2"}),
+        json!({"direction": "up"}),
+        json!({"path": "x"}),
+    ] {
+        assert!(app.post(&path, change).await.status().is_client_error());
+    }
+    let unknown = app
+        .post("/api/works/none/progress", json!({"page": 1}))
+        .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_renamed_work_resumes_under_the_same_url() {
+    let app = App::new();
+    let id = app.id();
+    app.post(&format!("/api/works/{id}/progress"), json!({"page": 2}))
+        .await;
+
+    fs::rename(
+        app.root.path().join(FOLDER),
+        app.root.path().join("renamed"),
+    )
+    .unwrap();
+    app.rescan();
+
+    assert_eq!(app.id(), id);
+    assert_eq!(app.state().await["page"], 2);
+    let list = text(app.get("/").await).await;
+    assert!(list.contains("renamed") && list.contains("続きから"));
+    let page = app.get(&format!("/api/works/{id}/pages/2")).await;
+    assert_eq!(page.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn names_are_escaped_and_stay_out_of_the_document_title() {
+    let app = App::new();
+    let reader = format!("/works/{}", app.id());
+    for path in ["/", reader.as_str()] {
+        let html = text(app.get(path).await).await;
+        assert!(html.contains("<title>shelf</title>"));
+        assert!(!html.contains("<b>"));
+        assert!(html.contains("&#60;b&#62;&#38;book"));
+    }
+}
+
+#[tokio::test]
+async fn requests_from_other_sites_are_refused() {
+    let app = App::new();
+    for host in ["evil.example:4870", "127.0.0.1", "127.0.0.1:1", ""] {
+        let request = Request::get("/")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.send(request).await.status(), StatusCode::FORBIDDEN);
+    }
+    for (site, status) in [
+        ("cross-site", StatusCode::FORBIDDEN),
+        ("same-site", StatusCode::FORBIDDEN),
+        ("same-origin", StatusCode::SEE_OTHER),
+    ] {
+        let request = request(Method::POST, "/api/rescan")
+            .header("sec-fetch-site", site)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.send(request).await.status(), status);
+    }
+}
+
+#[tokio::test]
+async fn using_the_app_never_changes_the_library() {
+    let app = App::new();
+    let id = app.id();
+    let snapshot = || {
+        let mut files: Vec<_> = [app.root.path().to_owned(), app.root.path().join(FOLDER)]
+            .into_iter()
+            .flat_map(|folder| fs::read_dir(folder).unwrap())
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let metadata = entry.metadata().unwrap();
+                (entry.path(), metadata.len(), metadata.modified().unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = snapshot();
+
+    app.get("/").await;
+    app.get(&format!("/api/works/{id}/pages/1")).await;
+    app.post(&format!("/api/works/{id}/progress"), json!({"page": 2}))
+        .await;
+    app.post("/api/rescan", json!({})).await;
+
+    assert_eq!(snapshot(), before);
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>shelf</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/reader.js"></script>
+</head>
+<body class="reader" data-work="{{ id }}">
+  <header>
+    <a id="list" href="/">一覧へ</a>
+    <h1>{{ title }}</h1>
+    <form id="page-form">
+      <input id="page-input" inputmode="numeric" autocomplete="off" aria-label="ページ番号" size="4">
+      / {{ page_count }}
+    </form>
+    <button id="direction" type="button" title="綴じ方向を切り替える（D）">右綴じ</button>
+    <button id="fullscreen" type="button" title="全画面を切り替える（F）">全画面</button>
+  </header>
+  <main>
+    <button id="left" type="button">‹</button>
+    <div class="stage">
+      <img id="page" alt="" hidden>
+      <p id="message" role="status"></p>
+    </div>
+    <button id="right" type="button">›</button>
+  </main>
+  <footer>← → / Space: めくる　Home / End: 最初・最後　D: 綴じ方向　F: 全画面　Esc: 一覧</footer>
+</body>
+</html>

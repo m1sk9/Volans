@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>shelf</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="list">
+  <header>
+    <h1>shelf</h1>
+    <form method="post" action="/api/rescan"><button>再スキャン</button></form>
+  </header>
+  <main>
+    {% if summary.deferred > 0 %}
+    <p class="notice">コピー中の可能性があるフォルダを {{ summary.deferred }} 件見送りました．1〜2 分後に自動で確かめ直します．</p>
+    {% endif %}
+    {% if summary.issues > 0 %}
+    <p class="notice">取り込めなかったものが {{ summary.issues }} 件あります．<a href="/issues">一覧を見る</a></p>
+    {% endif %}
+    {% if summary.pdfs > 0 %}
+    <p class="notice">PDF が {{ summary.pdfs }} 件ありますが，まだ表示できません．</p>
+    {% endif %}
+    {% if !resume.is_empty() %}
+    <section>
+      <h2>続きから</h2>
+      <ul class="works">
+        {% for work in resume %}{% include "card.html" %}{% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    <section>
+      <h2>すべての作品（{{ works.len() }}）</h2>
+      {% if works.is_empty() %}
+      <p>作品がありません．画像を入れたフォルダを蔵書フォルダに置いて，再スキャンしてください．</p>
+      {% else %}
+      <ul class="works">
+        {% for work in works %}{% include "card.html" %}{% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>
