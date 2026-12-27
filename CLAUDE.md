@@ -1,6 +1,6 @@
 # shelf
 
-個人用の画像ビューア．使い方，起動，テストのコマンドは `README.md` にある．
+画像と PDF の個人用ビューア．使い方，起動，テストのコマンドは `README.md` にある．
 
 ## 構成
 
@@ -9,19 +9,24 @@
 - `src/store.rs`: SQLite．スキーマを変えるときは `user_version` を上げ，移行を書く
 - `src/thumb.rs`: 表紙を測り，縮める（純粋な関数）．出力が変わる変更では `VERSION` を上げる
 - `src/library.rs`: スキャンと保存をつなぎ，ページの原本を読み，サムネイルを保管する
+- `src/search.rs`: 表記のゆれをそろえ，検索する（純粋な関数）．索引はメモリに置く
 - `src/web.rs`: HTTP．`templates/` が HTML
+- `src/assets.rs`: 埋め込む画面のファイル．`build.rs` が pdf.js の一覧を作る
 - `web/src/list.ts`: 一覧．最初の描画より前に動かすので，モジュールにせず `<head>` で読む
-- `web/src/reader.ts`: リーダー．DOM に触れない処理は `nav.ts`，`pages.ts`，`progress.ts` に分ける
+- `web/src/search.ts`: 検索欄．結果の HTML はサーバーが作る
+- `web/src/reader.ts`: リーダー．画像と PDF の違いは `images.ts` と `pdf.ts` に閉じ込める
+- `nav.ts`，`pages.ts`，`progress.ts`，`spread.ts`，`swipe.ts`，`layout.ts`: リーダーのうち，DOM に触れない処理
+- `web/vendor/`: pdf.js．手で直さず，中の `README.md` の手順で入れ替える
 - `web/dist/`: `web/src/` を変換したもの．手で直さず，変換し直して一緒にコミットする
-- `web/src/` にモジュールを足したら，`src/web.rs` の一覧にも足す
+- `web/src/` にモジュールを足したら，`src/assets.rs` の一覧にも足す
 
 ## 守ること
 
 - 蔵書には書き込まない．
 - リクエストからパスを組み立てない．受け取るのは ID とページ番号だけにする．
 - symlink をたどらない．SVG を配信しない．
-- 作品名，ファイル名，パスを，ログ，URL，`<title>` に出さない．エラーの文言にも含めない．
-- CSP を緩めない．インラインの script と style（`style` 属性を含む），外部の CDN，フォント，解析を使わない．
+- 作品名，ファイル名，パス，検索語を，ログ，URL，`<title>` に出さない．エラーの文言にも含めない．
+- CSP を緩めない．インラインの script と style（`style` 属性を含む），外部の CDN，フォント，解析を使わない．例外は，pdf.js の worker の応答に付ける `'wasm-unsafe-eval'` だけ．
 - `--no-auth` のまま 127.0.0.1 以外で待ち受けない．
 - 変化がないときは SQLite に書かない．
 - 実在の作品名や画像を，コード，テスト，コミットに入れない．テストデータはテストの中で作る．
