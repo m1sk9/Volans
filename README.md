@@ -1,125 +1,183 @@
 # Volans
 
-Volans（とびうお座）は，手元のフォルダに置いた画像と PDF を，ブラウザで読むための個人用ビューアです．いまは試作で，Mac の中だけで動きます．
+[![CI](https://github.com/m1sk9/Volans/actions/workflows/ci.yaml/badge.svg)](https://github.com/m1sk9/Volans/actions/workflows/ci.yaml)
+[![Release Volans](https://github.com/m1sk9/Volans/actions/workflows/release.yaml/badge.svg)](https://github.com/m1sk9/Volans/actions/workflows/release.yaml)
+[![Apache License 2.0](https://img.shields.io/github/license/m1sk9/Volans?color=%239944ee)](https://github.com/m1sk9/Volans/blob/main/LICENSE)
 
-## 必要なもの
+**Volans** is a lightweight, fast book viewer named after Volans, the flying fish constellation.
 
-- Rust（stable 1.89 以降）
+```shell
+# Latest Release
+docker pull ghcr.io/m1sk9/volans:latest
 
-画面のコードを変えないかぎり，ほかの道具は要りません．
+# Major Release
+docker pull ghcr.io/m1sk9/volans:v0
 
-## 起動
+# Specific Release
+docker pull ghcr.io/m1sk9/volans:v0.1.0
+```
 
-```sh
+## Features
+
+- **Images and PDFs**: Volans shows folders of images and PDF files as books in your browser.
+- **Right-Bound Reading**: Every book is right-bound, with two-page spreads, swipes and keyboard controls.
+- **Remembers Your Place**: Volans keeps your reading position, even after a folder or a PDF is renamed or moved.
+- **Search**: Volans finds books and pages by the names of books, folders and files.
+- **Read-Only Library**: Volans never writes to your library. Everything it stores goes to a separate folder.
+- **Lightweight**: Volans is a single Rust binary with its pages built in, and its image is based on [distroless](https://github.com/GoogleContainerTools/distroless).
+- **OSS**: Volans is open-source and licensed under the Apache License 2.0.
+
+The interface is in Japanese.
+
+### Library
+
+A folder that directly contains images is one book, and so is a PDF file. Folders are read up to 8 levels deep.
+
+- Supports JPEG, PNG, WebP, GIF and PDF, recognized by their content and not by their extension
+- Sorts pages in natural order (`2` comes before `10`)
+- Scans at startup, every 10 minutes, and when you press the rescan button
+- Skips folders and PDFs changed within the last 60 seconds, as they may still be being copied, and picks them up later
+- Keeps the reading position when a folder or a PDF is renamed or moved; if its content changes at the same time, it becomes a different book
+
+### Covers
+
+The first page of an image book becomes its cover, a JPEG of 800px on the long edge. It is made when it is first shown, made again when the first page changes, and deleted when the book is gone.
+
+- PDFs, broken images and images over 80 million pixels get a card with only the title
+- The button at the top right of the list hides covers; the browser remembers the choice, and hidden covers are not loaded
+
+### Search
+
+Searches the names of books, folders and files. Words separated by spaces must all match.
+
+- Ignores the differences between full-width and half-width, upper and lower case, and katakana and hiragana
+- Opens the book at the page when the match is a file name
+- Leaves no search words in URLs, the history or logs; the search is cleared when you return to the list from a book
+
+| Key   | Action                 |
+| ----- | ---------------------- |
+| `/`   | Move to the search box |
+| `Esc` | Leave the search       |
+
+### Reading
+
+| Control                                                                    | Action                                              |
+| -------------------------------------------------------------------------- | --------------------------------------------------- |
+| Press the left 40% of the screen, swipe left to right, `←`, `Space`        | Next page                                           |
+| Press the right 40% of the screen, swipe right to left, `→`, `Shift+Space` | Previous page                                       |
+| Press the center of the screen                                             | Show or hide the controls                           |
+| Slider at the bottom                                                       | Choose a page                                       |
+| `Home` / `End`                                                             | First / last page                                   |
+| `S`                                                                        | Switch between spreads and single pages             |
+| `C`                                                                        | Shift the pairs of a spread by one page             |
+| `Z`                                                                        | Switch between the whole page and fitting the width |
+| `↑` / `↓`, wheel or drag, while fitting the width                          | Move up and down                                    |
+| `F`                                                                        | Switch full screen                                  |
+| `Esc`                                                                      | Return to the list                                  |
+
+- Spreads appear when the screen is wider than it is tall; a landscape page is shown alone
+- The buttons for `S` and `C` are hidden while the screen is taller than it is wide
+- The spread and shift settings are remembered for each book
+- On phones and tablets, pinch to zoom; swiping while zoomed in moves the view and does not turn the page
+
+### PDF
+
+PDFs are drawn in the browser with a bundled [pdf.js](https://github.com/mozilla/pdf.js), which loads only the parts it needs.
+
+- Explains why when a PDF has a password or is broken; neither can be read
+- Does not run scripts, follow links or load external files in a PDF
+- Does not support selecting text or searching the text of a PDF
+- Uses the fonts of your device when a PDF does not embed its own, such as Japanese fonts, Helvetica or Arial, so the look depends on the device
+
+## Installation
+
+You can install Volans using Docker. Images are published for Linux on AMD64 and ARM64.
+
+```shell
+docker pull ghcr.io/m1sk9/volans:v0
+```
+
+> [!IMPORTANT]
+> Volans has no authentication yet, so it listens only on 127.0.0.1, even inside a container. Publishing a port with `-p` does not make it reachable. The container works only on a Linux host whose network it shares, and only from a browser on that same host.
+
+```shell
+docker run --rm --init --network host \
+  --mount type=bind,src=<library>,dst=/library,readonly \
+  --mount type=volume,src=volans-data,dst=/data \
+  ghcr.io/m1sk9/volans:v0 --no-auth
+```
+
+Replace `<library>` with the absolute path of your library, then open <http://127.0.0.1:4870>.
+
+- The container runs as a non-root user with UID 65532, which must be able to read the library
+- If you mount your own folder on `/data`, that user must also be able to write to it
+- The licenses of the bundled software are in `/licenses` of the image
+
+### Using Docker Compose
+
+The same setup with Docker Compose:
+
+```yaml
+services:
+  app:
+    image: ghcr.io/m1sk9/volans:v0
+    command: ["--no-auth"]
+    init: true
+    network_mode: host
+    volumes:
+      - <library>:/library:ro
+      - volans-data:/data
+    restart: always
+
+volumes:
+  volans-data:
+```
+
+### Running from Source
+
+You need stable Rust 1.89 or later, and nothing else.
+
+```shell
+git clone https://github.com/m1sk9/Volans.git
+cd Volans
 cargo run --example make-sample -- local/library
 cargo run -- --library local/library --data local/data --no-auth
 ```
 
-<http://127.0.0.1:4870> を開きます．終了は Ctrl+C です．
+Open <http://127.0.0.1:4870>, and press Ctrl+C to stop. `make-sample` creates sample images and a PDF that show only page numbers. To read your own books, skip it and pass your folder to `--library`.
 
-1 行目は，ページ番号だけを描いた画像と PDF の試用データを作ります．自分のフォルダを使うときは省き，`--library` にそのフォルダを指定してください．
+## Configuration
 
-| 引数 | 内容 |
-|---|---|
-| `--library` | 蔵書フォルダ．読むだけで，何も書き込みません |
-| `--data` | 索引，読んだ位置，表紙のサムネイルの保存先．蔵書の外に置きます．なければ作ります |
-| `--no-auth` | 認証なしで動かします．認証は未実装なので，いまは必須です |
-| `--listen` | 待ち受け先．既定は `127.0.0.1:4870` で，変えられるのはポートだけです |
+Volans is configured with command-line options.
 
-## 蔵書の置き方
+| Key         | Description                                                                                                              | Default Value                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
+| `--library` | Folder of your books. Volans only reads it.                                                                              | Required (`/library` in the image) |
+| `--data`    | Folder for the index, reading positions and covers. It must be outside the library, and is created if it does not exist. | Required (`/data` in the image)    |
+| `--no-auth` | Run without authentication. Required, because authentication is not implemented yet.                                     | Not set                            |
+| `--listen`  | Address to listen on. Only the port can be changed.                                                                      | `127.0.0.1:4870`                   |
 
-- 画像を直接入れたフォルダ 1 つと，PDF ファイル 1 つが，それぞれ 1 作品です．入れ子は 8 階層まで読みます．
-- 対応する画像は JPEG，PNG，WebP，GIF です．PDF も含めて，拡張子ではなく中身で判定します．
-- ページは名前の自然順です（`2` は `10` の前）．
-- 60 秒以内に変わったフォルダと PDF は，コピー中とみなして見送り，後で自動的に取り込みます．
-- フォルダや PDF の名前や場所を変えても，読んだ位置を引き継ぎます．ただし，同時に中身も変えると別の作品になります．
+## Development
 
-スキャンは，起動時，10 分ごと，再スキャンのボタンを押したときに行います．
+### Changing the Pages
 
-## 表紙
+`web/dist` is compiled from the TypeScript in `web/src`, and both are committed. After changing `web/src`, compile it again and commit both.
 
-1 ページ目から長辺 800px の JPEG を作り，`--data` の `thumbs` に置きます．作るのは初めて表示するときです．1 ページ目が変わったら作り直し，作品がなくなったら消します．8,000 万画素を超える画像と壊れた画像は，題名だけの札になります．PDF も題名だけの札です．
+This needs only the TypeScript 7 executable. Its version and checksums are pinned in `mise.toml`, and [mise](https://mise.jdx.dev) can install it.
 
-一覧の右上のボタンで，サムネイルを隠せます．選択はブラウザが覚え，隠している間は読み込みません．
-
-## 検索
-
-作品名，フォルダ名，ファイル名から探します．空白で区切ると，すべての語を含むものに絞ります．全角と半角，大文字と小文字，カタカナとひらがなは区別しません．ファイル名で見つかった結果を開くと，そのページから始まります．
-
-検索語は，URL，履歴，ログに残りません．作品を開いてから一覧に戻ると，検索は消えています．
-
-| 操作 | 動作 |
-|---|---|
-| `/` | 検索欄に移る |
-| `Esc` | 検索をやめる |
-
-## 読むときの操作
-
-すべての作品を右綴じとして扱います．
-
-| 操作 | 動作 |
-|---|---|
-| 画面の左 4 割を押す，左から右へのスワイプ，`←`，`Space` | 次のページ |
-| 画面の右 4 割を押す，右から左へのスワイプ，`→`，`Shift+Space` | 前のページ |
-| 画面の中央を押す | 操作部を出す，隠す |
-| 下のスライダー | ページを選ぶ |
-| `Home` / `End` | 最初 / 最後 |
-| `S` | 見開きと 1 ページずつの切り替え |
-| `C` | 見開きの組を 1 ページずらす |
-| `Z` | 全体の表示と，幅に合わせた表示の切り替え |
-| 幅に合わせているときの `↑` / `↓`，ホイール，ドラッグ | 上下に動かす |
-| `F` | 全画面の切り替え |
-| `Esc` | 一覧へ戻る |
-
-- 画面が横長のときは見開きになります．横長のページは 1 枚で出します．画面が縦長の間は，`S` と `C` のボタンを出しません．
-- 見開きとずらしの設定は，作品ごとに覚えます．
-- スマートフォンとタブレットでは，ブラウザのピンチで拡大します．拡大中のスワイプは，ページをめくらずに画面を動かします．
-
-## PDF
-
-必要な部分だけを読み込んで，ブラウザの中で描きます．パスワード付きと壊れた PDF は，開くと理由を表示します．
-
-PDF の中のスクリプト，リンク，外部のファイルの読み込みは動きません．文字の選択と本文の検索はできません．日本語や Helvetica，Arial などのフォントが埋め込まれていない PDF は，端末のフォントで代用します．見た目は端末によって変わります．
-
-表示には，リポジトリに入れた pdf.js を使います．版，ライセンス，更新の手順は [web/vendor/README.md](web/vendor/README.md) にあります．
-
-## 画面のコードを変えるとき
-
-`web/src` の TypeScript を変換した `web/dist` も，リポジトリに入れています．変えたときは変換し直し，両方をコミットします．
-
-変換には TypeScript 7 の実行ファイルだけを使います．版とチェックサムは `mise.toml` で固定してあり，[mise](https://mise.jdx.dev) で用意できます．
-
-```sh
+```shell
 mise trust
 mise install
 mise exec -- tsc -p web/tsconfig.json
 ```
 
-mise を使わない場合は，`mise.toml` にある URL から自分の環境のものを取り，チェックサムを確かめてから展開します．中の `package/lib` を `PATH` に加えると，`tsc` を直接使えます．
+Without mise, download the archive for your platform from the URL in `mise.toml`, verify its checksum, extract it, and add `package/lib` to your `PATH` to use `tsc` directly.
 
-## リリース
+The version of pdf.js and how to update it are described in [`web/vendor/README.md`](./web/vendor/README.md).
 
-1. `main` に push すると，release-please がリリース用のプルリクエストを作り，更新し続けます．版の番号と `CHANGELOG.md` は，コミットの種類から決まります．
-2. それをマージすると GitHub Release ができ，amd64 と arm64 のコンテナイメージを `ghcr.io/m1sk9/volans` に置きます．タグは `latest`，コミットの SHA，`vX`，`vX.Y`，`vX.Y.Z` です．
+### Testing
 
-1.0.0 になるまでは，破壊的な変更でも `0.Y` の Y だけを上げます．`Cargo.toml` と `Cargo.lock` の版は手で変えません．
-
-### コンテナで動かす
-
-認証がないので，コンテナの中でも 127.0.0.1 でしか待ち受けません．`-p` でポートを公開しても届かず，使えるのは，Linux のホストのネットワークを共有し，そのホスト自身から開く場合だけです．
-
-```sh
-docker run --rm --init --network host \
-  --mount type=bind,src=<蔵書のフォルダ>,dst=/library,readonly \
-  --mount type=volume,src=volans-data,dst=/data \
-  ghcr.io/m1sk9/volans:latest --no-auth
-```
-
-UID 65532 の一般ユーザーで動きます．蔵書はこのユーザーが読める必要があり，`/data` に自分のフォルダを割り当てるときは，書き込める必要もあります．使っているもののライセンス文は，イメージの `/licenses` にあります．
-
-## テスト
-
-```sh
+```shell
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
@@ -127,8 +185,21 @@ mise exec -- tsc -p web/tsconfig.test.json
 mise exec -- node --test "web/test/*.test.ts"
 ```
 
-最後の 1 行には Node.js 24 以降が要ります．パッケージは使いません．`web/dist` が `web/src` と食い違っていれば，ここで失敗します．
+The last command needs Node.js 24 or later, and no packages. It fails if `web/dist` does not match `web/src`.
 
-## ライセンス
+### Releasing
 
-[Apache License 2.0](LICENSE) で公開しています．同梱している pdf.js とフォントなどには，それぞれのライセンスが適用されます．一覧は [web/vendor/README.md](web/vendor/README.md) にあります．
+1. When changes reach `main`, release-please opens a release pull request and keeps it up to date. The version and `CHANGELOG.md` follow from the types of the commits.
+2. Merging it creates a GitHub Release and publishes the images to `ghcr.io/m1sk9/volans`, tagged `latest`, the commit SHA, `vX`, `vX.Y` and `vX.Y.Z`.
+
+Until 1.0.0, breaking changes raise only the `Y` of `0.Y`. Do not change the versions in `Cargo.toml` and `Cargo.lock` by hand.
+
+## LICENSE
+
+Volans is published under [Apache License 2.0](./LICENSE).
+
+The bundled pdf.js, fonts and other parts have their own licenses, listed in [`web/vendor/README.md`](./web/vendor/README.md).
+
+<sub>
+    ® 2026 m1sk9
+</sub>
