@@ -24,6 +24,7 @@ docker pull ghcr.io/m1sk9/volans:v0.1.0
 - **Remembers Your Place**: Volans keeps your reading position, even after a folder or a PDF is renamed or moved.
 - **Search**: Volans finds books and pages by the names of books, folders and files.
 - **Read-Only Library**: Volans never writes to your library. Everything it stores goes to a separate folder.
+- **Cloudflare Access**: Volans can sit behind Cloudflare Access, and verifies that each request came through it.
 - **Lightweight**: Volans is a single Rust binary with its pages built in, and its image is based on [distroless](https://github.com/GoogleContainerTools/distroless).
 - **OSS**: Volans is open-source and licensed under the Apache License 2.0.
 
@@ -97,8 +98,55 @@ You can install Volans using Docker. Images are published for Linux on AMD64 and
 docker pull ghcr.io/m1sk9/volans:v0
 ```
 
+Volans does not start until you choose how it is protected: with [Cloudflare Access](#cloudflare-access), or with nothing but its address, for use on a single machine.
+
+In the examples, replace `<library>` with the absolute path of your library.
+
+- The container runs as a non-root user with UID 65532, which must be able to read the library
+- If you mount your own folder on `/data`, that user must also be able to write to it
+- The licenses of the bundled software are in `/licenses` of the image
+
+### Behind Cloudflare Access
+
+Set up [Cloudflare Access](#cloudflare-access) first, then replace `<team>` and `<aud-tag>` with your own values.
+
+```shell
+docker run --rm --init -p 4870:4870 \
+  --mount type=bind,src=<library>,dst=/library,readonly \
+  --mount type=volume,src=volans-data,dst=/data \
+  --env VOLANS_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com \
+  --env VOLANS_ACCESS_AUD=<aud-tag> \
+  ghcr.io/m1sk9/volans:v0 --listen 0.0.0.0:4870
+```
+
+The same setup with Docker Compose:
+
+```yaml
+services:
+  app:
+    image: ghcr.io/m1sk9/volans:v0
+    command: ["--listen", "0.0.0.0:4870"]
+    init: true
+    ports:
+      - "4870:4870"
+    environment:
+      VOLANS_ACCESS_TEAM_DOMAIN: <team>.cloudflareaccess.com
+      VOLANS_ACCESS_AUD: <aud-tag>
+    volumes:
+      - <library>:/library:ro
+      - volans-data:/data
+    restart: always
+
+volumes:
+  volans-data:
+```
+
+Open Volans at the host name of your Access application. A request that reaches the published port without going through Access is answered with 403.
+
+### On a Single Machine
+
 > [!IMPORTANT]
-> Volans has no authentication yet, so it listens only on 127.0.0.1, even inside a container. Publishing a port with `-p` does not make it reachable. The container works only on a Linux host whose network it shares, and only from a browser on that same host.
+> With `--no-auth`, Volans listens only on 127.0.0.1, even inside a container. Publishing a port with `-p` does not make it reachable. The container works only on a Linux host whose network it shares, and only from a browser on that same host.
 
 ```shell
 docker run --rm --init --network host \
@@ -106,14 +154,6 @@ docker run --rm --init --network host \
   --mount type=volume,src=volans-data,dst=/data \
   ghcr.io/m1sk9/volans:v0 --no-auth
 ```
-
-Replace `<library>` with the absolute path of your library, then open <http://127.0.0.1:4870>.
-
-- The container runs as a non-root user with UID 65532, which must be able to read the library
-- If you mount your own folder on `/data`, that user must also be able to write to it
-- The licenses of the bundled software are in `/licenses` of the image
-
-### Using Docker Compose
 
 The same setup with Docker Compose:
 
@@ -133,9 +173,11 @@ volumes:
   volans-data:
 ```
 
+Open <http://127.0.0.1:4870>.
+
 ### Running from Source
 
-You need stable Rust 1.89 or later, and nothing else.
+You need stable Rust 1.89 or later and a C compiler, which builds the bundled SQLite and cryptography libraries.
 
 ```shell
 git clone https://github.com/m1sk9/Volans.git
@@ -148,14 +190,33 @@ Open <http://127.0.0.1:4870>, and press Ctrl+C to stop. `make-sample` creates sa
 
 ## Configuration
 
-Volans is configured with command-line options.
+Volans is configured with command-line options, and with environment variables for Cloudflare Access.
 
 | Key         | Description                                                                                                              | Default Value                      |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
 | `--library` | Folder of your books. Volans only reads it.                                                                              | Required (`/library` in the image) |
 | `--data`    | Folder for the index, reading positions and covers. It must be outside the library, and is created if it does not exist. | Required (`/data` in the image)    |
-| `--no-auth` | Run without authentication. Required, because authentication is not implemented yet.                                     | Not set                            |
-| `--listen`  | Address to listen on. Only the port can be changed.                                                                      | `127.0.0.1:4870`                   |
+| `--no-auth` | Run without authentication. Volans then listens only on 127.0.0.1.                                                       | Not set                            |
+| `--listen`  | Address to listen on. An address other than 127.0.0.1 needs Cloudflare Access.                                           | `127.0.0.1:4870`                   |
+
+### Environment Variables
+
+| Key                         | Description                                                                                 | Default Value |
+| --------------------------- | ------------------------------------------------------------------------------------------- | ------------- |
+| `VOLANS_ACCESS_TEAM_DOMAIN` | Your team domain, as `<team>.cloudflareaccess.com` without `https://`.                      | Not set       |
+| `VOLANS_ACCESS_AUD`         | Application Audience (AUD) tag of your Access application, 64 lowercase hexadecimal digits. | Not set       |
+
+Volans needs either both variables or `--no-auth`. It refuses to start with neither, with only one of the variables, with a malformed value, or with the variables and `--no-auth` together.
+
+### Cloudflare Access
+
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) takes care of signing in, and its policies decide who may pass. Volans has no sign-in page and no users of its own. It verifies the token that Access adds to each request in the `Cf-Access-Jwt-Assertion` header.
+
+- Checks every request, including those from 127.0.0.1, and answers 403 without a reason when the check fails; the log has the kind of failure, but nothing from the token
+- Leaves only `/healthz` open, for health checks such as those of Kubernetes; it answers an empty 200
+- Downloads the public keys from your team domain over HTTPS, every hour and when a token names an unknown key, but at most once every 60 seconds
+- Keeps using the keys it has when a download fails, and lets nobody in while it has none
+- Allows the clock of the server to be off by up to 30 seconds
 
 ## Development
 

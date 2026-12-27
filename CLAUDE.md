@@ -10,7 +10,8 @@
 - `src/thumb.rs`: 表紙を測り，縮める（純粋な関数）．出力が変わる変更では `VERSION` を上げる
 - `src/library.rs`: スキャンと保存をつなぎ，ページの原本を読み，サムネイルを保管する
 - `src/search.rs`: 表記のゆれをそろえ，検索する（純粋な関数）．索引はメモリに置く
-- `src/web.rs`: HTTP．`templates/` が HTML
+- `src/access.rs`: Cloudflare Access の JWT を検証し，公開鍵を取り直す
+- `src/web.rs`: HTTP．`templates/` が HTML．ルートは `routes` に足す．検証は `router` がその外側に掛ける
 - `src/assets.rs`: 埋め込む画面のファイル．`build.rs` が pdf.js の一覧を作る
 - `web/src/list.ts`: 一覧．最初の描画より前に動かすので，モジュールにせず `<head>` で読む
 - `web/src/search.ts`: 検索欄．結果の HTML はサーバーが作る
@@ -28,6 +29,7 @@
 - 作品名，ファイル名，パス，検索語を，ログ，URL，`<title>` に出さない．エラーの文言にも含めない．
 - CSP を緩めない．インラインの script と style（`style` 属性を含む），外部の CDN，フォント，解析を使わない．例外は，pdf.js の worker の応答に付ける `'wasm-unsafe-eval'` だけ．
 - `--no-auth` のまま 127.0.0.1 以外で待ち受けない．
+- Access の設定があるときに検証を省くのは `/healthz` だけにする．JWT とメールアドレスをログに出さない．
 - 変化がないときは SQLite に書かない．
 - 実在の作品名や画像を，コード，テスト，コミットに入れない．テストデータはテストの中で作る．
 - 直接の依存を増やすときは，先に承認を得る．
