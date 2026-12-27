@@ -1,3 +1,4 @@
+import { indexOfPage } from "./spread.js";
 /** Works are right-bound, so the left side is where the story goes on. */
 export function actionForSide(side) {
     return side === "left" ? "next" : "previous";
@@ -20,26 +21,35 @@ export function actionForKey(key) {
         case "f":
         case "F":
             return "fullscreen";
+        case "s":
+        case "S":
+            return "spread";
+        case "c":
+        case "C":
+            return "cover";
+        case "z":
+        case "Z":
+            return "zoom";
         case "Escape":
             return "list";
         default:
             return null;
     }
 }
-export function targetPage(action, page, pageCount) {
+/** The page to show next; `groups` are the pages shown together. */
+export function targetPage(action, page, groups) {
+    const index = indexOfPage(groups, page);
+    const firstOf = (at) => groups[at]?.[0] ?? page;
     switch (action) {
         case "next":
-            return Math.min(page + 1, pageCount);
+            return firstOf(index + 1);
         case "previous":
-            return Math.max(page - 1, 1);
+            return firstOf(index - 1);
         case "first":
-            return 1;
+            return firstOf(0);
         case "last":
-            return pageCount;
+            return firstOf(groups.length - 1);
         default:
             return page;
     }
-}
-export function pagesToKeep(page, pageCount) {
-    return [page, page + 1, page + 2, page - 1].filter((candidate) => candidate >= 1 && candidate <= pageCount);
 }

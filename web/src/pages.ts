@@ -1,60 +1,45 @@
-import { pagesToKeep } from "./nav.ts";
-
-interface Held {
-  abort: AbortController;
-  url: Promise<string>;
+export interface Held {
+  release: () => void;
 }
 
-// Not `<link rel="preload">` or a hidden `<img>`: under `no-store` the browser
-// would fetch the page again when it is shown.
-export class PageCache {
-  readonly #held = new Map<number, Held>();
-  readonly #pageCount: number;
-  readonly #load: (page: number, signal: AbortSignal) => Promise<Blob>;
+interface Entry<T> {
+  abort: AbortController;
+  value: Promise<T>;
+}
 
-  constructor(
-    pageCount: number,
-    load: (page: number, signal: AbortSignal) => Promise<Blob>,
-  ) {
-    this.#pageCount = pageCount;
-    this.#load = load;
+/** Pages that are ready or on their way, until they are out of reach. */
+export class PageCache<T extends Held> {
+  readonly #entries = new Map<number, Entry<T>>();
+  readonly #open: (page: number, signal: AbortSignal) => Promise<T>;
+
+  constructor(open: (page: number, signal: AbortSignal) => Promise<T>) {
+    this.#open = open;
   }
 
-  async open(page: number): Promise<string> {
-    const keep = pagesToKeep(page, this.#pageCount);
-    for (const [number, held] of this.#held) {
-      if (!keep.includes(number)) {
-        this.#held.delete(number);
-        held.abort.abort();
-        held.url.then((url) => URL.revokeObjectURL(url), () => {});
-      }
-    }
-    const current = this.#hold(page);
-    const url = await current.url;
-    if (this.#held.get(page) === current) {
-      for (const number of keep) {
-        this.#hold(number);
-      }
-    }
-    return url;
-  }
-
-  #hold(page: number): Held {
-    const existing = this.#held.get(page);
+  get(page: number): Promise<T> {
+    const existing = this.#entries.get(page);
     if (existing) {
-      return existing;
+      return existing.value;
     }
     const abort = new AbortController();
-    const held: Held = {
-      abort,
-      url: this.#load(page, abort.signal).then((blob) => URL.createObjectURL(blob)),
-    };
-    this.#held.set(page, held);
-    held.url.catch(() => {
-      if (this.#held.get(page) === held) {
-        this.#held.delete(page);
+    const entry: Entry<T> = { abort, value: this.#open(page, abort.signal) };
+    this.#entries.set(page, entry);
+    entry.value.catch(() => {
+      // Forgotten, so that the next visit tries again.
+      if (this.#entries.get(page) === entry) {
+        this.#entries.delete(page);
       }
     });
-    return held;
+    return entry.value;
+  }
+
+  keepOnly(pages: number[]): void {
+    for (const [page, entry] of this.#entries) {
+      if (!pages.includes(page)) {
+        this.#entries.delete(page);
+        entry.abort.abort();
+        entry.value.then((value) => value.release(), () => {});
+      }
+    }
   }
 }

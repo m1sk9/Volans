@@ -1,4 +1,15 @@
-export type Action = "next" | "previous" | "first" | "last" | "fullscreen" | "list";
+import { indexOfPage } from "./spread.ts";
+
+export type Action =
+  | "next"
+  | "previous"
+  | "first"
+  | "last"
+  | "fullscreen"
+  | "spread"
+  | "cover"
+  | "zoom"
+  | "list";
 
 export interface Key {
   key: string;
@@ -31,6 +42,15 @@ export function actionForKey(key: Key): Action | null {
     case "f":
     case "F":
       return "fullscreen";
+    case "s":
+    case "S":
+      return "spread";
+    case "c":
+    case "C":
+      return "cover";
+    case "z":
+    case "Z":
+      return "zoom";
     case "Escape":
       return "list";
     default:
@@ -38,23 +58,20 @@ export function actionForKey(key: Key): Action | null {
   }
 }
 
-export function targetPage(action: Action, page: number, pageCount: number): number {
+/** The page to show next; `groups` are the pages shown together. */
+export function targetPage(action: Action, page: number, groups: number[][]): number {
+  const index = indexOfPage(groups, page);
+  const firstOf = (at: number): number => groups[at]?.[0] ?? page;
   switch (action) {
     case "next":
-      return Math.min(page + 1, pageCount);
+      return firstOf(index + 1);
     case "previous":
-      return Math.max(page - 1, 1);
+      return firstOf(index - 1);
     case "first":
-      return 1;
+      return firstOf(0);
     case "last":
-      return pageCount;
+      return firstOf(groups.length - 1);
     default:
       return page;
   }
-}
-
-export function pagesToKeep(page: number, pageCount: number): number[] {
-  return [page, page + 1, page + 2, page - 1].filter(
-    (candidate) => candidate >= 1 && candidate <= pageCount,
-  );
 }

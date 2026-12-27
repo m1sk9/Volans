@@ -1,7 +1,16 @@
+import { imageSource, request } from "./images.js";
+import { fit, zoneAt } from "./layout.js";
 import { actionForKey, actionForSide, targetPage } from "./nav.js";
 import { PageCache } from "./pages.js";
+import { PdfError, pdfSource } from "./pdf.js";
 import { ProgressSaver } from "./progress.js";
+import { indexOfPage, neighbours, pageToSave, spreads } from "./spread.js";
+import { actionForSwipe } from "./swipe.js";
 const SLIDER_DELAY = 150;
+const REDRAW_DELAY = 150;
+const PATIENCE = 500;
+const SCROLL_STEP = 120;
+const DRAG_START = 4;
 function element(id, type) {
     const found = document.getElementById(id);
     if (!(found instanceof type)) {
@@ -11,28 +20,24 @@ function element(id, type) {
 }
 const room = element("room", HTMLElement);
 const sheet = element("sheet", HTMLElement);
-const image = element("page", HTMLImageElement);
+const frame = element("pages", HTMLElement);
 const message = element("message", HTMLElement);
-const now = element("now", HTMLElement);
+const count = element("count", HTMLElement);
 const slider = element("slider", HTMLInputElement);
+const coverButton = element("cover", HTMLButtonElement);
+const spreadButton = element("spread", HTMLButtonElement);
+const zoomButton = element("zoom", HTMLButtonElement);
 const fullscreenButton = element("fullscreen", HTMLButtonElement);
 const leftButton = element("left", HTMLButtonElement);
 const rightButton = element("right", HTMLButtonElement);
 const listLink = element("list", HTMLAnchorElement);
 const api = `/api/works/${room.dataset["work"]}`;
-async function request(path, init) {
-    const response = await fetch(path, init);
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return response;
-}
-async function save(page) {
+async function save(change) {
     try {
         await request(`${api}/progress`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ page }),
+            body: JSON.stringify(change),
             keepalive: true,
         });
     }
@@ -49,50 +54,159 @@ function toggleFullscreen() {
     const change = document.fullscreenElement ? document.exitFullscreen() : room.requestFullscreen();
     change.catch(() => { });
 }
-function start(work) {
-    let { page } = work;
-    let sliding;
-    const pages = new PageCache(work.pageCount, async (number, signal) => (await request(`${api}/pages/${number}`, { signal })).blob());
-    const progress = new ProgressSaver(page, save);
-    function showNumber(number) {
-        now.textContent = String(number);
-        slider.value = String(number);
-        slider.setAttribute("aria-valuetext", `${work.pageCount} ページ中 ${number} ページ`);
+function name(button, label, key) {
+    button.title = `${label}（${key}）`;
+    button.setAttribute("aria-label", label);
+}
+/** The page asked for by a search result, which must not stay in the history. */
+function takeRequestedPage() {
+    const requested = /^#page=(\d+)$/.exec(location.hash)?.[1];
+    if (location.hash) {
+        history.replaceState(null, "", location.pathname);
     }
-    async function show() {
-        const wanted = page;
-        showNumber(wanted);
-        image.classList.add("loading");
-        try {
-            const url = await pages.open(wanted);
-            if (page !== wanted) {
-                return;
-            }
-            image.src = url;
-            await image.decode();
-            if (page === wanted) {
-                image.alt = `${wanted} ページ`;
-                image.hidden = false;
-                image.classList.remove("loading");
-                message.textContent = "";
+    return requested ? Number(requested) : null;
+}
+function placeholder(page) {
+    const text = document.createElement("p");
+    text.className = "broken";
+    text.textContent = `${page} ページを表示できません．`;
+    return { element: text, ratio: 0.7, draw: async () => { }, release: () => { } };
+}
+function start(work, source, requested) {
+    const { pageCount } = source;
+    const progress = new ProgressSaver(work.page, (number) => save(work.kind === "pdf" ? { page: number, pageCount } : { page: number }));
+    const cache = new PageCache(source.open);
+    let page = Math.min(Math.max(requested ?? work.page, 1), pageCount);
+    let { spread, coverAlone } = work;
+    let zoom = "whole";
+    let groups = [];
+    let shown = [];
+    let shownPages = [];
+    let sliding;
+    let redrawing;
+    let surveyed = false;
+    let turn = 0;
+    const isLandscape = () => sheet.clientWidth > sheet.clientHeight;
+    const group = () => groups[indexOfPage(groups, page)] ?? [page];
+    const isScrolling = () => sheet.scrollHeight > sheet.clientHeight + 1;
+    function arrange() {
+        const double = spread && isLandscape();
+        groups = spreads(pageCount, { double, coverAlone, isWide: source.isWide });
+        spreadButton.hidden = !isLandscape() || pageCount === 1;
+        coverButton.hidden = !double || pageCount === 1;
+        spreadButton.toggleAttribute("data-on", spread);
+        name(spreadButton, spread ? "1 ページずつにする" : "見開きにする", "S");
+        if (double && !surveyed) {
+            surveyed = true;
+            void survey();
+        }
+    }
+    /** Wide pages of a PDF move the pairs after them, but show up only one by one. */
+    async function survey() {
+        if (await source.survey()) {
+            const before = group().join();
+            arrange();
+            if (group().join() !== before) {
+                await show();
             }
         }
+    }
+    function showNumber(pages) {
+        const text = pages.join("–");
+        count.textContent = `${text} / ${pageCount}`;
+        slider.value = String(pages[0]);
+        slider.setAttribute("aria-valuetext", `${pageCount} ページ中 ${text} ページ`);
+    }
+    function place(views) {
+        const view = { width: sheet.clientWidth, height: sheet.clientHeight };
+        const boxes = fit(views.map(({ ratio }) => ratio), view, zoom, devicePixelRatio);
+        views.forEach(({ element: { style } }, at) => {
+            style.width = `${boxes[at]?.width}px`;
+            style.height = `${boxes[at]?.height}px`;
+        });
+    }
+    async function draw(views) {
+        const view = { width: sheet.clientWidth, height: sheet.clientHeight };
+        const boxes = fit(views.map(({ ratio }) => ratio), view, zoom, devicePixelRatio);
+        await Promise.all(views.map((page, at) => page.draw(boxes[at] ?? view)));
+    }
+    /** Opens and draws pages; one that fails is replaced by a note about it. */
+    async function prepare(pages, isWanted) {
+        const views = await Promise.all(pages.map((number) => cache.get(number).catch(() => placeholder(number))));
+        if (!isWanted()) {
+            return views;
+        }
+        try {
+            await draw(views);
+            return views;
+        }
         catch {
-            if (page === wanted) {
-                image.hidden = true;
-                message.textContent = `${wanted} ページを表示できません．`;
+            const drawn = await Promise.allSettled(views.map((view) => draw([view])));
+            return views.map((view, at) => drawn[at]?.status === "rejected" ? placeholder(pages[at] ?? 0) : view);
+        }
+    }
+    async function show() {
+        turn += 1;
+        const wanted = turn;
+        const isWanted = () => turn === wanted;
+        const pages = group();
+        const next = neighbours(groups, indexOfPage(groups, page), source.reach);
+        showNumber(pages);
+        const inReach = [...pages, ...next.flat()];
+        // What is on the screen stays until its successor is ready.
+        cache.keepOnly([...inReach, ...shownPages]);
+        frame.classList.add("loading");
+        const patience = setTimeout(() => {
+            message.textContent = "読み込んでいます…";
+        }, PATIENCE);
+        const views = await prepare(pages, isWanted);
+        clearTimeout(patience);
+        if (!isWanted()) {
+            return;
+        }
+        shown = views;
+        shownPages = pages;
+        place(views);
+        frame.replaceChildren(...views.map((view) => view.element));
+        frame.classList.remove("loading");
+        cache.keepOnly(inReach);
+        message.textContent = "";
+        sheet.scrollTop = 0;
+        for (const pages of next) {
+            if (isWanted()) {
+                await prepare(pages, isWanted);
             }
         }
     }
     function goTo(target) {
         clearTimeout(sliding);
-        if (target === page) {
-            showNumber(page);
+        if (group().includes(target)) {
+            showNumber(group());
             return;
         }
         page = target;
-        progress.turnedTo(page);
+        progress.turnedTo(pageToSave(group(), pageCount));
         void show();
+    }
+    /** After the window or the zoom changed. */
+    function resize() {
+        const before = group().join();
+        arrange();
+        if (group().join() !== before) {
+            void show();
+            return;
+        }
+        place(shown);
+        clearTimeout(redrawing);
+        redrawing = setTimeout(() => {
+            draw(shown).catch(() => { });
+        }, REDRAW_DELAY);
+    }
+    function setZoom(value) {
+        zoom = value;
+        room.classList.toggle("by-width", zoom === "width");
+        zoomButton.toggleAttribute("data-on", zoom === "width");
+        name(zoomButton, zoom === "width" ? "全体を表示する" : "幅に合わせる", "Z");
     }
     async function leave() {
         await progress.flush();
@@ -103,13 +217,31 @@ function start(work) {
             case "fullscreen":
                 toggleFullscreen();
                 break;
+            case "zoom":
+                setZoom(zoom === "whole" ? "width" : "whole");
+                resize();
+                break;
+            case "spread":
+                if (!spreadButton.hidden) {
+                    spread = !spread;
+                    resize();
+                    save({ spread }).catch(() => { });
+                }
+                break;
+            case "cover":
+                if (!coverButton.hidden) {
+                    coverAlone = !coverAlone;
+                    resize();
+                    save({ coverAlone }).catch(() => { });
+                }
+                break;
             case "list":
                 if (!document.fullscreenElement) {
                     void leave();
                 }
                 break;
             default:
-                goTo(targetPage(action, page, work.pageCount));
+                goTo(targetPage(action, page, groups));
         }
     }
     document.addEventListener("keydown", (event) => {
@@ -119,12 +251,18 @@ function start(work) {
         if (event.key === " " && event.target instanceof HTMLButtonElement) {
             return;
         }
+        const up = event.key === "ArrowUp";
+        if ((up || event.key === "ArrowDown") && event.target !== slider && isScrolling()) {
+            event.preventDefault();
+            sheet.scrollBy({ top: up ? -SCROLL_STEP : SCROLL_STEP });
+            return;
+        }
         const action = actionForKey(event);
         if (!action) {
             return;
         }
         event.preventDefault();
-        if (!event.repeat || (action !== "fullscreen" && action !== "list")) {
+        if (!event.repeat || ["next", "previous"].includes(action)) {
             run(action);
         }
     });
@@ -140,39 +278,152 @@ function start(work) {
     }
     onClick(leftButton, actionForSide("left"));
     onClick(rightButton, actionForSide("right"));
+    onClick(coverButton, "cover");
+    onClick(spreadButton, "spread");
+    onClick(zoomButton, "zoom");
     onClick(fullscreenButton, "fullscreen");
-    sheet.addEventListener("click", () => room.classList.toggle("quiet"));
+    listenToPointer(run, isScrolling);
     // Not every step of a drag: each would start loading pages nobody looks at.
     slider.addEventListener("input", () => {
         const target = Number(slider.value);
-        showNumber(target);
+        showNumber(groups[indexOfPage(groups, target)] ?? [target]);
+        slider.value = String(target);
         clearTimeout(sliding);
         sliding = setTimeout(() => goTo(target), SLIDER_DELAY);
     });
     slider.addEventListener("change", () => goTo(Number(slider.value)));
-    fullscreenButton.hidden = !document.fullscreenEnabled;
-    document.addEventListener("fullscreenchange", () => {
-        const text = document.fullscreenElement ? "全画面をやめる" : "全画面にする";
-        fullscreenButton.title = `${text}（F）`;
-        fullscreenButton.setAttribute("aria-label", text);
-    });
-    listLink.addEventListener("click", (event) => {
-        if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
-            event.preventDefault();
-            void leave();
-        }
-    });
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") {
             void progress.flush();
         }
     });
     window.addEventListener("pagehide", () => void progress.flush());
-    void show();
+    slider.max = String(pageCount);
+    setZoom("whole");
+    zoomButton.hidden = false;
+    arrange();
+    listLink.addEventListener("click", (event) => {
+        if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
+            event.preventDefault();
+            void leave();
+        }
+    });
+    void show().then(() => new ResizeObserver(resize).observe(sheet));
 }
+function listenToPointer(run, isScrolling) {
+    const viewport = window.visualViewport;
+    const isPinched = () => (viewport?.scale ?? 1) > 1.01;
+    const zone = (x) => zoneAt(x, viewport?.offsetLeft ?? 0, viewport?.width ?? innerWidth);
+    // The buttons on both sides leave the pointer to the sheet below, or they
+    // would keep the wheel and the fingers from scrolling an enlarged page.
+    let dragged = false;
+    sheet.addEventListener("click", (event) => {
+        if (dragged) {
+            return;
+        }
+        const side = zone(event.clientX);
+        if (side === "middle") {
+            room.classList.toggle("quiet");
+        }
+        else {
+            run(actionForSide(side));
+        }
+    });
+    sheet.addEventListener("pointermove", (event) => {
+        room.dataset["side"] = event.pointerType === "mouse" ? zone(event.clientX) : "";
+    });
+    sheet.addEventListener("pointerleave", () => {
+        room.dataset["side"] = "";
+    });
+    sheet.addEventListener("pointerdown", (event) => {
+        dragged = false;
+        if (event.pointerType !== "mouse" || event.button !== 0 || !isScrolling()) {
+            return;
+        }
+        const startY = event.clientY;
+        const startTop = sheet.scrollTop;
+        const move = (event) => {
+            const dy = event.clientY - startY;
+            if (dragged || Math.abs(dy) > DRAG_START) {
+                dragged = true;
+                room.classList.add("dragging");
+                sheet.scrollTop = startTop - dy;
+            }
+        };
+        const stop = () => {
+            window.removeEventListener("pointermove", move);
+            room.classList.remove("dragging");
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", stop, { once: true });
+        window.addEventListener("pointercancel", stop, { once: true });
+    });
+    let swipe;
+    sheet.addEventListener("touchstart", (event) => {
+        const touch = event.touches[0];
+        if (event.touches.length > 1 && swipe) {
+            swipe.fingers = event.touches.length;
+        }
+        else if (touch) {
+            swipe = {
+                x: touch.clientX,
+                y: touch.clientY,
+                time: event.timeStamp,
+                fingers: event.touches.length,
+                zoomed: isPinched() || isScrolling(),
+            };
+        }
+    }, { passive: true });
+    sheet.addEventListener("touchend", (event) => {
+        const touch = event.changedTouches[0];
+        if (!swipe || !touch || event.touches.length > 0) {
+            return;
+        }
+        const action = actionForSwipe({
+            dx: touch.clientX - swipe.x,
+            dy: touch.clientY - swipe.y,
+            duration: event.timeStamp - swipe.time,
+            fingers: swipe.fingers,
+            startX: swipe.x,
+            width: innerWidth,
+            zoomed: swipe.zoomed || isPinched(),
+        });
+        swipe = undefined;
+        if (action) {
+            run(action);
+        }
+    });
+    sheet.addEventListener("touchcancel", () => {
+        swipe = undefined;
+    });
+    // While pinched, a finger must be able to move the page in every direction.
+    viewport?.addEventListener("resize", () => room.classList.toggle("pinched", isPinched()));
+}
+fullscreenButton.hidden = !document.fullscreenEnabled;
+document.addEventListener("fullscreenchange", () => {
+    name(fullscreenButton, document.fullscreenElement ? "全画面をやめる" : "全画面にする", "F");
+});
+const patience = setTimeout(() => {
+    message.textContent = "読み込んでいます…";
+}, PATIENCE);
 try {
-    start((await (await request(api)).json()));
+    const work = (await (await request(api)).json());
+    const source = work.kind === "pdf"
+        ? await pdfSource(`${api}/file`)
+        : imageSource(api, work.pageCount ?? 1, work.wide);
+    clearTimeout(patience);
+    start(work, source, takeRequestedPage());
 }
-catch {
-    message.textContent = "作品を開けませんでした．一覧に戻って再スキャンしてください．";
+catch (error) {
+    clearTimeout(patience);
+    room.classList.add("failed");
+    message.textContent =
+        error instanceof PdfError
+            ? error.message
+            : "作品を開けませんでした．一覧に戻って再スキャンしてください．";
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !document.fullscreenElement) {
+            location.assign(listLink.href);
+        }
+    });
 }

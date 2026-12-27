@@ -23,11 +23,16 @@ macro_rules! script {
 
 const OWN: &[(&str, &str, &[u8])] = &[
     ("style.css", CSS, include_bytes!("../web/static/style.css")),
+    script!("images"),
+    script!("layout"),
     script!("list"),
     script!("nav"),
     script!("pages"),
+    script!("pdf"),
     script!("progress"),
     script!("reader"),
+    script!("spread"),
+    script!("swipe"),
 ];
 
 pub fn own(name: &str) -> Option<Asset> {

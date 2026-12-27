@@ -261,7 +261,6 @@ async fn issues(State(library): State<Arc<Library>>) -> Result<Html<String>, Fai
 struct ReaderTemplate {
     id: String,
     title: String,
-    page_count: u32,
 }
 
 async fn reader(
@@ -277,7 +276,6 @@ async fn reader(
     render(&ReaderTemplate {
         id,
         title: details.title,
-        page_count: details.page_count.unwrap_or(1),
     })
 }
 
