@@ -6,7 +6,7 @@
     "lib": ["ES2023", "DOM"],
     "types": [],
     "rootDir": "src",
-    "outDir": "dist",
+    "noEmit": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noUnusedLocals": true,

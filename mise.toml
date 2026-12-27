@@ -1,4 +1,3 @@
-# Only for people who change web/src: `cargo run` needs none of this.
 [tools."http:typescript"]
 version = "7.1.2"
 strip_components = 1
