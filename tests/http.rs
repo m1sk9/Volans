@@ -4,9 +4,6 @@ use axum::http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use image::{ImageFormat, Rgb, RgbImage};
 use serde_json::{Value, json};
-use shelf::library::Library;
-use shelf::scan::SETTLE_TIME;
-use shelf::web;
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::symlink;
@@ -14,6 +11,9 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use tempfile::TempDir;
 use tower::ServiceExt;
+use volans::library::Library;
+use volans::scan::SETTLE_TIME;
+use volans::web;
 
 const PORT: u16 = 4870;
 const FOLDER: &str = "<s>&book";
@@ -235,7 +235,7 @@ async fn unknown_works_and_pages_are_not_found() {
         "/static/pdfjs/..%2F..%2Fsrc%2Fmain.rs".to_owned(),
         "/static/pdfjs/../../Cargo.toml".to_owned(),
         format!("/api/works/{id}/file"),
-        "/api/works/..%2F..%2Fshelf.db/thumb".to_owned(),
+        "/api/works/..%2F..%2Fvolans.db/thumb".to_owned(),
         "/works/..%2F..%2Fetc%2Fpasswd".to_owned(),
         "/static/..%2FCargo.toml".to_owned(),
         format!("/api/works/{id}/pages/0"),
@@ -647,7 +647,7 @@ async fn names_are_escaped_and_stay_out_of_the_document_title() {
     let reader = format!("/works/{}", app.id());
     for path in ["/", reader.as_str()] {
         let html = text(app.get(path).await).await;
-        assert!(html.contains("<title>shelf</title>"));
+        assert!(html.contains("<title>Volans</title>"));
         assert!(!html.contains("<s>"));
         assert!(html.contains("&#60;s&#62;&#38;book"));
     }

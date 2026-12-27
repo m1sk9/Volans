@@ -434,7 +434,7 @@ impl Store {
         }))
     }
 
-    /// The IDs and first pages of the works on the shelf.
+    /// The IDs and first pages of the works in the library.
     pub fn covers(&self) -> Result<Vec<(String, Page)>> {
         let mut statement = self.connection.prepare(COVERS)?;
         let rows =
@@ -705,7 +705,7 @@ mod tests {
 
     fn open() -> (tempfile::TempDir, Store) {
         let data = tempfile::TempDir::new().unwrap();
-        let store = Store::open(&data.path().join("shelf.db")).unwrap();
+        let store = Store::open(&data.path().join("volans.db")).unwrap();
         (data, store)
     }
 
@@ -843,7 +843,7 @@ mod tests {
         store.update(&id, &to_page(2), 2).unwrap();
         drop(store);
 
-        let store = Store::open(&data.path().join("shelf.db")).unwrap();
+        let store = Store::open(&data.path().join("volans.db")).unwrap();
 
         assert_eq!(store.details(&id).unwrap().unwrap().page, 2);
     }
@@ -855,7 +855,7 @@ mod tests {
             (2, [SCHEMA_V1, SCHEMA_V2].concat()),
         ] {
             let data = tempfile::TempDir::new().unwrap();
-            let path = data.path().join("shelf.db");
+            let path = data.path().join("volans.db");
             let old = Connection::open(&path).unwrap();
             old.execute_batch(&format!(
                 "{schema} PRAGMA user_version = {version};
@@ -1010,7 +1010,7 @@ mod tests {
         drop(store);
 
         assert!(matches!(
-            Store::open(&data.path().join("shelf.db")),
+            Store::open(&data.path().join("volans.db")),
             Err(Error::NewerSchema)
         ));
     }

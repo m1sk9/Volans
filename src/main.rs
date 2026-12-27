@@ -1,12 +1,12 @@
-use shelf::cli::{self, Options};
-use shelf::library::{Library, Summary};
-use shelf::web;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+use volans::cli::{self, Options};
+use volans::library::{Library, Summary};
+use volans::web;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const SCAN_INTERVAL: Duration = Duration::from_secs(600);

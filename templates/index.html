@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>shelf</title>
+  <title>Volans</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/list.js"></script>
   <script type="module" src="/static/search.js"></script>
@@ -12,7 +12,7 @@
 {% include "icons.html" %}
 <div class="wall">
   <header class="top">
-    <a class="logo" href="/">shelf</a>
+    <a class="logo" href="/">Volans</a>
     <form class="search" id="search" role="search" method="post" action="/search">
       <label class="vh" for="q">検索</label>
       <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
@@ -32,7 +32,7 @@
     <h1 class="vh">一覧</h1>
     <p class="vh" id="found" role="status"></p>
     <div id="results" hidden></div>
-    <div id="shelf">
+    <div id="library">
     {% if summary.deferred > 0 %}
     <p class="notice">コピー中の可能性があるものを {{ summary.deferred }} 件見送りました．1〜2 分後に自動で確かめ直します．</p>
     {% endif %}

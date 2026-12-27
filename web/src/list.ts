@@ -1,7 +1,7 @@
 // A classic script in <head>, not a module: it must run before the first
 // picture is parsed, or hidden thumbnails would flash and be requested.
 {
-  const KEY = "shelf.thumbnails";
+  const KEY = "volans.thumbnails";
   const root = document.documentElement;
 
   const label = (): void => {

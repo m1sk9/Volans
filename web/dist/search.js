@@ -10,7 +10,7 @@ function element(id, type) {
 const form = element("search", HTMLFormElement);
 const input = element("q", HTMLInputElement);
 const results = element("results", HTMLElement);
-const shelf = element("shelf", HTMLElement);
+const library = element("library", HTMLElement);
 const found = element("found", HTMLElement);
 let timer;
 let asking = new AbortController();
@@ -18,7 +18,7 @@ let asked = "";
 function display(content, announcement = "") {
     results.replaceChildren(...(content ?? []));
     results.hidden = content === null;
-    shelf.hidden = content !== null;
+    library.hidden = content !== null;
     found.textContent = announcement;
 }
 async function search() {

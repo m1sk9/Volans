@@ -13,7 +13,7 @@ function contents(folder: string): Record<string, string> {
 
 test("web/dist is what tsc makes of web/src", () => {
   const web = fileURLToPath(new URL("..", import.meta.url));
-  const fresh = mkdtempSync(join(tmpdir(), "shelf-dist-"));
+  const fresh = mkdtempSync(join(tmpdir(), "volans-dist-"));
   try {
     execFileSync("tsc", ["-p", join(web, "tsconfig.json"), "--outDir", fresh]);
     assert.deepEqual(contents(join(web, "dist")), contents(fresh));

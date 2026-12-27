@@ -82,7 +82,7 @@ pub struct Library {
 impl Library {
     /// Opens the library at `root`, keeping its state in `data`.
     pub fn open(root: PathBuf, data: &Path) -> Result<Self, Error> {
-        let store = Store::open(&data.join("shelf.db"))?;
+        let store = Store::open(&data.join("volans.db"))?;
         let thumbnails = data.join(THUMBNAILS);
         DirBuilder::new()
             .recursive(true)

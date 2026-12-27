@@ -1,7 +1,8 @@
 [package]
-name = "shelf"
+name = "volans"
 version = "0.1.0"
 edition = "2024"
+description = "A lightweight, fast book viewer named after Volans, the flying fish constellation."
 publish = false
 
 [dependencies]

@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 
 pub const USAGE: &str =
-    "使い方: shelf --library <フォルダ> --data <フォルダ> --no-auth [--listen 127.0.0.1:4870]";
+    "使い方: volans --library <フォルダ> --data <フォルダ> --no-auth [--listen 127.0.0.1:4870]";
 
 const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4870);
 
