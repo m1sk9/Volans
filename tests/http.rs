@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use volans::library::Library;
 use volans::scan::SETTLE_TIME;
-use volans::web;
+use volans::web::{self, Guard};
 
 const PORT: u16 = 4870;
 const FOLDER: &str = "<s>&book";
@@ -37,7 +37,7 @@ impl App {
         let root_path = fs::canonicalize(root.path()).unwrap();
         let library = Arc::new(Library::open(root_path, data.path()).unwrap());
         let app = Self {
-            router: web::router(library.clone(), PORT),
+            router: web::router(library.clone(), Guard::ThisMachine { port: PORT }),
             root,
             data,
             library,

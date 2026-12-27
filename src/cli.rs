@@ -1,3 +1,4 @@
+use crate::access::{InvalidSettings, Settings};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -5,7 +6,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 
 pub const USAGE: &str =
-    "使い方: volans --library <フォルダ> --data <フォルダ> --no-auth [--listen 127.0.0.1:4870]";
+    "使い方: volans --library <フォルダ> --data <フォルダ> [--no-auth] [--listen 127.0.0.1:4870]";
+
+pub const TEAM_DOMAIN: &str = "VOLANS_ACCESS_TEAM_DOMAIN";
+pub const AUDIENCE: &str = "VOLANS_ACCESS_AUD";
 
 const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4870);
 
@@ -14,6 +18,8 @@ pub struct Options {
     pub library: PathBuf,
     pub data: PathBuf,
     pub listen: SocketAddr,
+    /// `None` only with `--no-auth`.
+    pub access: Option<Settings>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,7 +28,10 @@ pub enum Error {
     MissingValue(&'static str),
     MissingOption(&'static str),
     InvalidListen,
-    AuthNotImplemented,
+    MissingVariable(&'static str),
+    InvalidVariable(&'static str),
+    NoAuthentication,
+    TwoAuthentications,
     NotLoopback,
 }
 
@@ -35,19 +44,27 @@ impl std::fmt::Display for Error {
             Self::InvalidListen => {
                 f.write_str("--listen は 127.0.0.1:4870 の形で指定してください．")
             }
-            Self::AuthNotImplemented => f.write_str(
-                "認証はまだ実装されていません．この Mac の中だけで使う場合は --no-auth を付けてください．",
+            Self::MissingVariable(name) => write!(f, "環境変数 {name} も設定してください．"),
+            Self::InvalidVariable(name) => write!(f, "環境変数 {name} の形式が正しくありません．"),
+            Self::NoAuthentication => write!(
+                f,
+                "環境変数 {TEAM_DOMAIN} と {AUDIENCE} を設定してください．この端末の中だけで使う場合は --no-auth を付けてください．",
             ),
-            Self::NotLoopback => {
-                f.write_str("--no-auth では 127.0.0.1 以外で待ち受けできません．")
-            }
+            Self::TwoAuthentications => write!(
+                f,
+                "--no-auth と，環境変数 {TEAM_DOMAIN}，{AUDIENCE} は同時に指定できません．",
+            ),
+            Self::NotLoopback => f.write_str("--no-auth では 127.0.0.1 以外で待ち受けできません．"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, Error> {
+pub fn parse(
+    args: impl IntoIterator<Item = OsString>,
+    variable: impl Fn(&'static str) -> Option<OsString>,
+) -> Result<Options, Error> {
     let mut library = None;
     let mut data = None;
     let mut listen = DEFAULT_LISTEN;
@@ -68,17 +85,43 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, Error>
             _ => return Err(Error::UnknownArgument),
         }
     }
-    if !no_auth {
-        return Err(Error::AuthNotImplemented);
+    let access = access_settings(variable(TEAM_DOMAIN), variable(AUDIENCE))?;
+    match (no_auth, &access) {
+        (false, None) => return Err(Error::NoAuthentication),
+        (true, Some(_)) => return Err(Error::TwoAuthentications),
+        _ => {}
     }
-    if listen.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+    if no_auth && listen.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
         return Err(Error::NotLoopback);
     }
     Ok(Options {
         library: library.ok_or(Error::MissingOption("--library"))?,
         data: data.ok_or(Error::MissingOption("--data"))?,
         listen,
+        access,
     })
+}
+
+fn access_settings(
+    team_domain: Option<OsString>,
+    audience: Option<OsString>,
+) -> Result<Option<Settings>, Error> {
+    let (team_domain, audience) = match (team_domain, audience) {
+        (None, None) => return Ok(None),
+        (None, Some(_)) => return Err(Error::MissingVariable(TEAM_DOMAIN)),
+        (Some(_), None) => return Err(Error::MissingVariable(AUDIENCE)),
+        (Some(team_domain), Some(audience)) => (team_domain, audience),
+    };
+    let team_domain = team_domain
+        .to_str()
+        .ok_or(Error::InvalidVariable(TEAM_DOMAIN))?;
+    let audience = audience.to_str().ok_or(Error::InvalidVariable(AUDIENCE))?;
+    Settings::new(team_domain, audience)
+        .map(Some)
+        .map_err(|error| match error {
+            InvalidSettings::TeamDomain => Error::InvalidVariable(TEAM_DOMAIN),
+            InvalidSettings::Audience => Error::InvalidVariable(AUDIENCE),
+        })
 }
 
 /// Whether creating `data` would write inside `library`. `data` need not exist.
@@ -106,8 +149,28 @@ mod tests {
     use tempfile::TempDir;
 
     fn parse_words(words: &[&str]) -> Result<Options, Error> {
-        parse(words.iter().map(OsString::from))
+        parse_with(words, None, None)
     }
+
+    fn parse_with(
+        words: &[&str],
+        team_domain: Option<&str>,
+        audience: Option<&str>,
+    ) -> Result<Options, Error> {
+        parse(words.iter().map(OsString::from), |name| {
+            let value = match name {
+                TEAM_DOMAIN => team_domain,
+                AUDIENCE => audience,
+                _ => None,
+            };
+            value.map(OsString::from)
+        })
+    }
+
+    const FOLDERS: [&str; 4] = ["--library", "a", "--data", "b"];
+    const TEAM: Option<&str> = Some("team.cloudflareaccess.com");
+    const TAG: Option<&str> =
+        Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 
     #[test]
     fn listens_on_loopback_by_default() {
@@ -116,11 +179,49 @@ mod tests {
     }
 
     #[test]
-    fn refuses_to_start_without_no_auth() {
+    fn refuses_to_start_without_any_choice_of_authentication() {
+        assert_eq!(parse_words(&FOLDERS), Err(Error::NoAuthentication));
+    }
+
+    #[test]
+    fn listens_anywhere_only_with_access() {
+        let options = parse_with(&FOLDERS, TEAM, TAG).unwrap();
+        assert_eq!(options.listen, DEFAULT_LISTEN);
+        assert!(options.access.is_some());
+
+        for listen in ["0.0.0.0:80", "[::]:80", "192.0.2.1:80"] {
+            let words = [&FOLDERS[..], &["--listen", listen]].concat();
+            let options = parse_with(&words, TEAM, TAG).unwrap();
+            assert_eq!(options.listen.to_string(), listen);
+            assert_eq!(parse_words(&words), Err(Error::NoAuthentication));
+        }
+    }
+
+    #[test]
+    fn refuses_access_together_with_no_auth() {
+        let words = [&FOLDERS[..], &["--no-auth"]].concat();
         assert_eq!(
-            parse_words(&["--library", "a", "--data", "b"]),
-            Err(Error::AuthNotImplemented)
+            parse_with(&words, TEAM, TAG),
+            Err(Error::TwoAuthentications)
         );
+        assert_eq!(
+            parse_with(&words, TEAM, None),
+            Err(Error::MissingVariable(AUDIENCE))
+        );
+    }
+
+    #[test]
+    fn refuses_incomplete_and_malformed_access_settings() {
+        for (team_domain, audience, error) in [
+            (TEAM, None, Error::MissingVariable(AUDIENCE)),
+            (None, TAG, Error::MissingVariable(TEAM_DOMAIN)),
+            (Some(""), TAG, Error::InvalidVariable(TEAM_DOMAIN)),
+            (TEAM, Some(""), Error::InvalidVariable(AUDIENCE)),
+            (Some("team"), TAG, Error::InvalidVariable(TEAM_DOMAIN)),
+            (TEAM, Some("tag"), Error::InvalidVariable(AUDIENCE)),
+        ] {
+            assert_eq!(parse_with(&FOLDERS, team_domain, audience), Err(error));
+        }
     }
 
     #[test]
