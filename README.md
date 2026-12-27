@@ -97,6 +97,26 @@ mise exec -- tsc -p web/tsconfig.json
 
 mise を使わない場合は，`mise.toml` にある URL から自分の環境のものを取り，チェックサムを確かめてから展開します．中の `package/lib` を `PATH` に加えると，`tsc` を直接使えます．
 
+## リリース
+
+1. `main` に push すると，release-please がリリース用のプルリクエストを作り，更新し続けます．版の番号と `CHANGELOG.md` は，コミットの種類から決まります．
+2. それをマージすると GitHub Release ができ，amd64 と arm64 のコンテナイメージを `ghcr.io/m1sk9/volans` に置きます．タグは `latest`，コミットの SHA，`vX`，`vX.Y`，`vX.Y.Z` です．
+
+1.0.0 になるまでは，破壊的な変更でも `0.Y` の Y だけを上げます．`Cargo.toml` と `Cargo.lock` の版は手で変えません．
+
+### コンテナで動かす
+
+認証がないので，コンテナの中でも 127.0.0.1 でしか待ち受けません．`-p` でポートを公開しても届かず，使えるのは，Linux のホストのネットワークを共有し，そのホスト自身から開く場合だけです．
+
+```sh
+docker run --rm --init --network host \
+  --mount type=bind,src=<蔵書のフォルダ>,dst=/library,readonly \
+  --mount type=volume,src=volans-data,dst=/data \
+  ghcr.io/m1sk9/volans:latest --no-auth
+```
+
+UID 65532 の一般ユーザーで動きます．蔵書はこのユーザーが読める必要があり，`/data` に自分のフォルダを割り当てるときは，書き込める必要もあります．使っているもののライセンス文は，イメージの `/licenses` にあります．
+
 ## テスト
 
 ```sh
