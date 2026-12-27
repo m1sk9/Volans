@@ -108,3 +108,7 @@ mise exec -- node --test "web/test/*.test.ts"
 ```
 
 最後の 1 行には Node.js 24 以降が要ります．パッケージは使いません．`web/dist` が `web/src` と食い違っていれば，ここで失敗します．
+
+## ライセンス
+
+[Apache License 2.0](LICENSE) で公開しています．同梱している pdf.js とフォントなどには，それぞれのライセンスが適用されます．一覧は [web/vendor/README.md](web/vendor/README.md) にあります．
