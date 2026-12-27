@@ -1,5 +1,6 @@
 use crate::media::{self, FileKind, ImageKind};
 use crate::natural::{self, NaturalKey};
+use crate::thumb::{self, Size};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -29,6 +30,8 @@ pub struct Work {
     pub title: String,
     pub fingerprint: Fingerprint,
     pub pages: Vec<Page>,
+    /// Of the first page. `None` when no thumbnail can be made from it.
+    pub cover: Option<Size>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,12 +87,16 @@ pub struct Scan {
     pub pdf_count: usize,
 }
 
-/// Pages of the previous scan, keyed by the path relative to the root.
-pub type KnownPages = HashMap<Vec<u8>, Page>;
+/// What the previous scan found, keyed by the path of the page relative to the root.
+#[derive(Debug, Default)]
+pub struct Previous {
+    pub pages: HashMap<Vec<u8>, Page>,
+    pub covers: HashMap<Vec<u8>, Size>,
+}
 
-pub fn scan(root: &Path, known: &KnownPages, now: SystemTime) -> io::Result<Scan> {
+pub fn scan(root: &Path, previous: &Previous, now: SystemTime) -> io::Result<Scan> {
     let mut scanner = Scanner {
-        known,
+        previous,
         now,
         result: Scan::default(),
     };
@@ -105,7 +112,7 @@ struct Entries {
 }
 
 struct Scanner<'a> {
-    known: &'a KnownPages,
+    previous: &'a Previous,
     now: SystemTime,
     result: Scan,
 }
@@ -182,6 +189,7 @@ impl Scanner<'_> {
             path: bytes(relative),
             title: natural::display_name(relative.file_name().unwrap_or_default().as_bytes()),
             fingerprint: fingerprint(&pages),
+            cover: self.cover(root, relative, &pages[0]),
             pages,
         });
     }
@@ -198,7 +206,7 @@ impl Scanner<'_> {
         }
         let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
         let mtime_ns = mtime_ns(metadata);
-        if let Some(page) = self.known.get(path.as_os_str().as_bytes())
+        if let Some(page) = self.previous.pages.get(path.as_os_str().as_bytes())
             && page.size == size
             && page.mtime_ns == mtime_ns
         {
@@ -219,6 +227,17 @@ impl Scanner<'_> {
                 }),
             },
         )
+    }
+
+    fn cover(&self, root: &Path, folder: &Path, page: &Page) -> Option<Size> {
+        let path = folder.join(OsStr::from_bytes(&page.name));
+        let key = path.as_os_str().as_bytes();
+        if let Some(&size) = self.previous.covers.get(key)
+            && self.previous.pages.get(key) == Some(page)
+        {
+            return Some(size);
+        }
+        thumb::measure(page.kind, File::open(root.join(path)).ok()?)
     }
 
     fn recently_modified(&self, metadata: &Metadata) -> bool {
@@ -314,7 +333,7 @@ mod tests {
     }
 
     fn scan_settled(root: &TempDir) -> Scan {
-        scan(root.path(), &KnownPages::new(), later()).unwrap()
+        scan(root.path(), &Previous::default(), later()).unwrap()
     }
 
     fn paths(scan: &Scan) -> Vec<String> {
@@ -496,7 +515,7 @@ mod tests {
         write(&root, "copying/1.png", PNG);
         write(&root, "copying/2.png", b"");
 
-        let scan = scan(root.path(), &KnownPages::new(), SystemTime::now()).unwrap();
+        let scan = scan(root.path(), &Previous::default(), SystemTime::now()).unwrap();
 
         assert!(scan.works.is_empty() && scan.issues.is_empty());
         assert_eq!(scan.deferred, [b"copying".to_vec()]);
@@ -512,7 +531,7 @@ mod tests {
             .set_modified(old)
             .unwrap();
 
-        let scan = scan(root.path(), &KnownPages::new(), SystemTime::now()).unwrap();
+        let scan = scan(root.path(), &Previous::default(), SystemTime::now()).unwrap();
 
         assert_eq!(scan.deferred, [b"copying".to_vec()]);
     }
@@ -523,7 +542,7 @@ mod tests {
         write(&root, "book/1.png", PNG);
 
         let past = SystemTime::now() - Duration::from_secs(3600);
-        let scan = scan(root.path(), &KnownPages::new(), past).unwrap();
+        let scan = scan(root.path(), &Previous::default(), past).unwrap();
 
         assert_eq!(paths(&scan), ["book"]);
     }
@@ -534,7 +553,7 @@ mod tests {
         assert!(
             scan(
                 &root.path().join("unmounted"),
-                &KnownPages::new(),
+                &Previous::default(),
                 SystemTime::now()
             )
             .is_err()
@@ -553,5 +572,47 @@ mod tests {
 
         assert_eq!(works[0].fingerprint, works[1].fingerprint);
         assert_ne!(works[0].fingerprint, works[2].fingerprint);
+    }
+
+    #[test]
+    fn the_cover_is_measured_once_and_again_when_it_changes() {
+        let root = TempDir::new().unwrap();
+        let cover = |width, height| {
+            let mut body = std::io::Cursor::new(Vec::new());
+            image::RgbImage::new(width, height)
+                .write_to(&mut body, image::ImageFormat::Png)
+                .unwrap();
+            write(&root, "book/1.png", body.get_ref());
+        };
+        cover(30, 40);
+        write(&root, "book/2.png", PNG);
+        write(&root, "broken/1.png", PNG);
+
+        let first = scan_settled(&root);
+        let work = |scan: &Scan, path: &[u8]| {
+            let mut works = scan.works.iter();
+            works.find(|work| work.path == path).unwrap().clone()
+        };
+        let size = Size {
+            width: 30,
+            height: 40,
+        };
+        assert_eq!(work(&first, b"book").cover, Some(size));
+        assert_eq!(work(&first, b"broken").cover, None);
+
+        let remembered = Size {
+            width: 1,
+            height: 2,
+        };
+        let page = work(&first, b"book").pages[0].clone();
+        let mut previous = Previous::default();
+        previous.pages.insert(b"book/1.png".to_vec(), page);
+        previous.covers.insert(b"book/1.png".to_vec(), remembered);
+        let same = scan(root.path(), &previous, later()).unwrap();
+        assert_eq!(work(&same, b"book").cover, Some(remembered));
+
+        cover(50, 60);
+        let changed = scan(root.path(), &previous, later()).unwrap();
+        assert_eq!(work(&changed, b"book").cover.unwrap().width, 50);
     }
 }

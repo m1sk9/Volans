@@ -1,4 +1,4 @@
-use crate::library::{self, Library, unix_seconds};
+use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
 use crate::natural::{NaturalKey, display_name};
 use crate::scan::IssueReason;
 use crate::store::{Entry, Update};
@@ -12,6 +12,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::SystemTime;
+use tokio::sync::Semaphore;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' blob:; connect-src 'self'; worker-src 'self'; font-src 'self'; \
@@ -54,12 +55,17 @@ const ASSETS: [(&str, &str, &str); 5] = [
 ];
 
 pub fn router(library: Arc<Library>, port: u16) -> Router {
+    let shares = Arc::new(Semaphore::new(THUMBNAIL_SHARES as usize));
     Router::new()
         .route("/", get(index))
         .route("/issues", get(issues))
         .route("/works/{id}", get(reader))
         .route("/api/works/{id}", get(work))
         .route("/api/works/{id}/pages/{number}", get(page))
+        .route(
+            "/api/works/{id}/thumb",
+            get(move |library, id| thumb(library, id, shares)),
+        )
         .route("/api/works/{id}/progress", post(save))
         .route("/api/rescan", post(rescan))
         .route("/static/{name}", get(asset))
@@ -286,6 +292,40 @@ async fn page(
         .await?
         .ok_or(NOT_FOUND)?;
     Ok(([(header::CONTENT_TYPE, kind.mime())], body).into_response())
+}
+
+async fn thumb(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<String>,
+    shares: Arc<Semaphore>,
+) -> Result<Response, Failure> {
+    let (id, found) = blocking(library.clone(), |library| {
+        let found = library.thumbnail(&id)?;
+        Ok((id, found))
+    })
+    .await?;
+    let found = match found {
+        Thumbnail::Absent(needed) => {
+            let share = shares
+                .acquire_many_owned(needed)
+                .await
+                .map_err(|_| INTERNAL)?;
+            // The share moves into the work itself: when the browser gives up,
+            // this handler is dropped but the decoding goes on.
+            blocking(library, move |library| {
+                let _share = share;
+                library.make_thumbnail(&id)
+            })
+            .await?
+        }
+        found => found,
+    };
+    match found {
+        Thumbnail::Ready(body) => {
+            Ok(([(header::CONTENT_TYPE, "image/jpeg")], body).into_response())
+        }
+        Thumbnail::Absent(_) | Thumbnail::Unavailable => Err(NOT_FOUND),
+    }
 }
 
 #[derive(Deserialize)]

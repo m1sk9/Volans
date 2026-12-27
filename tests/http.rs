@@ -2,12 +2,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
+use image::{ImageFormat, Rgb, RgbImage};
 use serde_json::{Value, json};
 use shelf::library::Library;
 use shelf::scan::SETTLE_TIME;
-use shelf::store::Store;
 use shelf::web;
 use std::fs;
+use std::io::Cursor;
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -15,11 +16,11 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 const PORT: u16 = 4870;
-const FOLDER: &str = "<b>&book";
+const FOLDER: &str = "<s>&book";
 
 struct App {
     root: TempDir,
-    _data: TempDir,
+    data: TempDir,
     library: Arc<Library>,
     router: Router,
 }
@@ -33,12 +34,12 @@ impl App {
         for number in [1, 2, 10] {
             fs::write(folder.join(format!("{number}.png")), png(number)).unwrap();
         }
-        let store = Store::open(&data.path().join("shelf.db")).unwrap();
-        let library = Arc::new(Library::new(fs::canonicalize(root.path()).unwrap(), store));
+        let root_path = fs::canonicalize(root.path()).unwrap();
+        let library = Arc::new(Library::open(root_path, data.path()).unwrap());
         let app = Self {
             router: web::router(library.clone(), PORT),
             root,
-            _data: data,
+            data,
             library,
         };
         app.rescan();
@@ -72,6 +73,22 @@ impl App {
         self.send(request).await
     }
 
+    fn replace_cover(&self, body: &[u8]) {
+        fs::write(self.root.path().join(FOLDER).join("1.png"), body).unwrap();
+        self.rescan();
+    }
+
+    fn stored_thumbnails(&self) -> Vec<String> {
+        fs::read_dir(self.data.path().join("thumbs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    async fn thumbnail(&self) -> Response<Body> {
+        self.get(&format!("/api/works/{}/thumb", self.id())).await
+    }
+
     async fn state(&self) -> Value {
         let response = self.get(&format!("/api/works/{}", self.id())).await;
         serde_json::from_slice(&body(response).await).unwrap()
@@ -89,6 +106,14 @@ fn png(number: u32) -> Vec<u8> {
     [b"\x89PNG\r\n\x1a\n", number.to_string().as_bytes()].concat()
 }
 
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    let mut body = Cursor::new(Vec::new());
+    RgbImage::from_pixel(width, height, Rgb([200, 60, 60]))
+        .write_to(&mut body, ImageFormat::Png)
+        .unwrap();
+    body.into_inner()
+}
+
 async fn body(response: Response<Body>) -> Vec<u8> {
     let body = response.into_body().collect().await.unwrap();
     body.to_bytes().to_vec()
@@ -101,6 +126,7 @@ async fn text(response: Response<Body>) -> String {
 #[tokio::test]
 async fn every_response_carries_the_security_headers() {
     let app = App::new();
+    app.replace_cover(&picture(30, 40));
     let id = app.id();
     let mut responses = Vec::new();
     for path in [
@@ -117,6 +143,7 @@ async fn every_response_carries_the_security_headers() {
         &format!("/api/works/{id}"),
         &format!("/api/works/{id}/pages/1"),
         &format!("/api/works/{id}/pages/99"),
+        &format!("/api/works/{id}/thumb"),
     ] {
         responses.push(app.get(path).await);
     }
@@ -156,6 +183,8 @@ async fn unknown_works_and_pages_are_not_found() {
         "/works/none".to_owned(),
         "/api/works/none".to_owned(),
         "/api/works/none/pages/1".to_owned(),
+        "/api/works/none/thumb".to_owned(),
+        "/api/works/..%2F..%2Fshelf.db/thumb".to_owned(),
         "/works/..%2F..%2Fetc%2Fpasswd".to_owned(),
         "/static/..%2FCargo.toml".to_owned(),
         format!("/api/works/{id}/pages/0"),
@@ -198,6 +227,121 @@ async fn the_position_is_saved() {
 
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(app.state().await, json!({"pageCount": 3, "page": 2}));
+}
+
+#[tokio::test]
+async fn a_thumbnail_is_made_once_and_kept_outside_the_library() {
+    let app = App::new();
+    app.replace_cover(&picture(1000, 2000));
+
+    let response = app.thumbnail().await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/jpeg");
+    let made = body(response).await;
+    let picture = image::load_from_memory_with_format(&made, ImageFormat::Jpeg).unwrap();
+    assert_eq!((picture.width(), picture.height()), (400, 800));
+
+    assert_eq!(app.stored_thumbnails().len(), 1);
+    // The stored copy is what is sent, even if the original is gone.
+    fs::remove_file(app.root.path().join(FOLDER).join("1.png")).unwrap();
+    assert_eq!(body(app.thumbnail().await).await, made);
+}
+
+#[tokio::test]
+async fn a_changed_cover_replaces_its_thumbnail() {
+    let app = App::new();
+    app.replace_cover(&picture(100, 200));
+    let first = body(app.thumbnail().await).await;
+    let before = app.stored_thumbnails();
+
+    app.replace_cover(&picture(200, 100));
+
+    assert!(app.stored_thumbnails().is_empty());
+    assert_ne!(body(app.thumbnail().await).await, first);
+    let after = app.stored_thumbnails();
+    assert_eq!(after.len(), 1);
+    assert_ne!(after, before);
+}
+
+#[tokio::test]
+async fn an_unchanged_scan_keeps_thumbnails_and_a_vanished_work_loses_them() {
+    let app = App::new();
+    app.replace_cover(&picture(100, 200));
+    app.thumbnail().await;
+    let folder = app.root.path().join(FOLDER);
+    let before = app.stored_thumbnails();
+
+    app.rescan();
+    assert_eq!(app.stored_thumbnails(), before);
+
+    let renamed = app.root.path().join("renamed");
+    fs::rename(&folder, &renamed).unwrap();
+    app.rescan();
+    assert_eq!(app.stored_thumbnails(), before);
+
+    fs::remove_dir_all(renamed).unwrap();
+    app.rescan();
+    assert!(app.stored_thumbnails().is_empty());
+}
+
+#[tokio::test]
+async fn a_cover_that_cannot_be_decoded_is_not_found_and_not_tried_again() {
+    let app = App::new();
+    let mut broken = picture(300, 200);
+    let middle = broken.len() / 2;
+    broken.truncate(middle);
+    broken[45..].fill(0xff);
+    app.replace_cover(&broken);
+
+    for _ in 0..2 {
+        assert_eq!(app.thumbnail().await.status(), StatusCode::NOT_FOUND);
+    }
+
+    let stored = app.stored_thumbnails();
+    assert_eq!(stored.len(), 1);
+    let marker = app.data.path().join("thumbs").join(&stored[0]);
+    assert_eq!(fs::metadata(marker).unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn many_thumbnails_asked_for_at_once_all_arrive() {
+    let app = App::new();
+    for number in 0..24 {
+        let folder = app.root.path().join(format!("work {number}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("1.png"), picture(300 + number, 400)).unwrap();
+    }
+    app.replace_cover(&picture(6000, 5000));
+
+    let requests: Vec<_> = app
+        .library
+        .store()
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|entry| {
+            let router = app.router.clone();
+            let request = request(Method::GET, &format!("/api/works/{}/thumb", entry.id));
+            tokio::spawn(router.oneshot(request.body(Body::empty()).unwrap()))
+        })
+        .collect();
+    assert_eq!(requests.len(), 25);
+    for request in requests {
+        assert_eq!(request.await.unwrap().unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(app.stored_thumbnails().len(), 25);
+}
+
+#[tokio::test]
+async fn a_thumbnail_left_unfinished_is_removed_at_the_next_start() {
+    let app = App::new();
+    fs::write(app.data.path().join("thumbs/3.tmp"), b"half").unwrap();
+
+    app.rescan();
+    assert_eq!(app.stored_thumbnails(), ["3.tmp"]);
+
+    Library::open(app.root.path().to_owned(), app.data.path()).unwrap();
+    assert!(app.stored_thumbnails().is_empty());
 }
 
 #[tokio::test]
@@ -249,8 +393,8 @@ async fn names_are_escaped_and_stay_out_of_the_document_title() {
     for path in ["/", reader.as_str()] {
         let html = text(app.get(path).await).await;
         assert!(html.contains("<title>shelf</title>"));
-        assert!(!html.contains("<b>"));
-        assert!(html.contains("&#60;b&#62;&#38;book"));
+        assert!(!html.contains("<s>"));
+        assert!(html.contains("&#60;s&#62;&#38;book"));
     }
 }
 
@@ -280,6 +424,7 @@ async fn requests_from_other_sites_are_refused() {
 #[tokio::test]
 async fn using_the_app_never_changes_the_library() {
     let app = App::new();
+    app.replace_cover(&picture(30, 40));
     let id = app.id();
     let snapshot = || {
         let mut files: Vec<_> = [app.root.path().to_owned(), app.root.path().join(FOLDER)]
@@ -298,6 +443,7 @@ async fn using_the_app_never_changes_the_library() {
 
     app.get("/").await;
     app.get(&format!("/api/works/{id}/pages/1")).await;
+    assert_eq!(app.thumbnail().await.status(), StatusCode::OK);
     app.post(&format!("/api/works/{id}/progress"), json!({"page": 2}))
         .await;
     app.post("/api/rescan", json!({})).await;

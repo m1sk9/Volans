@@ -1,11 +1,16 @@
 use crate::media::{self, FileKind, ImageKind};
-use crate::scan::{self, Scan};
+use crate::scan::{self, Page, Scan};
 use crate::store::{self, Store};
+use crate::thumb;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Seek};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,21 +52,50 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Thumbnail {
+    Ready(Vec<u8>),
+    /// Not made yet. Making it takes this share of `THUMBNAIL_SHARES`.
+    Absent(u32),
+    /// The work is unknown, or its cover cannot be decoded.
+    Unavailable,
+}
+
+/// How much thumbnail work may run at once. An ordinary page takes one share
+/// and the largest accepted picture all of them, which bounds the memory.
+pub const THUMBNAIL_SHARES: u32 = 4;
+
+const THUMBNAILS: &str = "thumbs";
+const UNFINISHED: &str = "tmp";
+
 pub struct Library {
     root: PathBuf,
+    thumbnails: PathBuf,
+    unfinished: AtomicU64,
     store: Mutex<Store>,
     summary: Mutex<Summary>,
     scanning: Mutex<()>,
 }
 
 impl Library {
-    pub fn new(root: PathBuf, store: Store) -> Self {
-        Self {
+    /// Opens the library at `root`, keeping its state in `data`.
+    pub fn open(root: PathBuf, data: &Path) -> Result<Self, Error> {
+        let store = Store::open(&data.join("shelf.db"))?;
+        let thumbnails = data.join(THUMBNAILS);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&thumbnails)?;
+        // Only here: later, an unfinished file may be one still being written.
+        remove_thumbnails(&thumbnails, |name| name.ends_with(UNFINISHED))?;
+        Ok(Self {
             root,
+            thumbnails,
+            unfinished: AtomicU64::default(),
             store: Mutex::new(store),
             summary: Mutex::default(),
             scanning: Mutex::default(),
-        }
+        })
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
@@ -78,8 +112,8 @@ impl Library {
 
     pub fn rescan_at(&self, now: SystemTime) -> Result<Summary, Error> {
         let _one_at_a_time = lock(&self.scanning);
-        let known = self.store().known_pages()?;
-        let scan: Scan = scan::scan(&self.root, &known, now)?;
+        let previous = self.store().previous()?;
+        let scan: Scan = scan::scan(&self.root, &previous, now)?;
         let changed = self.store().apply_scan(&scan, unix_seconds(now))?;
         let summary = Summary {
             works: scan.works.len(),
@@ -89,7 +123,71 @@ impl Library {
             changed,
         };
         *lock(&self.summary) = summary;
+        self.forget_thumbnails()?;
         Ok(summary)
+    }
+
+    /// Removes thumbnails of works that are gone and of covers that changed.
+    fn forget_thumbnails(&self) -> Result<(), Error> {
+        let wanted: HashSet<_> = self
+            .store()
+            .covers()?
+            .iter()
+            .map(|(id, page)| thumbnail_name(id, page))
+            .collect();
+        remove_thumbnails(&self.thumbnails, |name| {
+            !name.ends_with(UNFINISHED) && !wanted.contains(name)
+        })?;
+        Ok(())
+    }
+
+    /// Looks for a stored thumbnail without making one.
+    pub fn thumbnail(&self, id: &str) -> Result<Thumbnail, Error> {
+        let Some((page, size)) = self.store().cover(id)? else {
+            return Ok(Thumbnail::Unavailable);
+        };
+        match fs::read(self.thumbnails.join(thumbnail_name(id, &page))) {
+            // An empty file marks a cover that could not be decoded, so that it
+            // is not tried again each time the list is shown.
+            Ok(body) if body.is_empty() => Ok(Thumbnail::Unavailable),
+            Ok(body) => Ok(Thumbnail::Ready(body)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(Thumbnail::Absent(shares(size.pixels(), page.size)))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn make_thumbnail(&self, id: &str) -> Result<Thumbnail, Error> {
+        // Another request may have made it while this one was waiting.
+        let found = self.thumbnail(id)?;
+        if !matches!(found, Thumbnail::Absent(_)) {
+            return Ok(found);
+        }
+        let Some((page, _)) = self.store().cover(id)? else {
+            return Ok(Thumbnail::Unavailable);
+        };
+        // Nothing is recorded here: the file is missing or being replaced, and
+        // the next scan will notice.
+        let Some((kind, original)) = self.read_page(id, 1)? else {
+            return Ok(Thumbnail::Unavailable);
+        };
+        let body = thumb::render(kind, &original);
+        if body.is_none() {
+            tracing::warn!("a cover could not be decoded");
+        }
+        let body = body.unwrap_or_default();
+        let unfinished = self.thumbnails.join(format!(
+            "{}.{UNFINISHED}",
+            self.unfinished.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&unfinished, &body)?;
+        fs::rename(&unfinished, self.thumbnails.join(thumbnail_name(id, &page)))?;
+        Ok(if body.is_empty() {
+            Thumbnail::Unavailable
+        } else {
+            Thumbnail::Ready(body)
+        })
     }
 
     pub fn read_page(&self, id: &str, number: u32) -> Result<Option<(ImageKind, Vec<u8>)>, Error> {
@@ -114,6 +212,62 @@ impl Library {
         }
         Ok(Some((page.kind, body)))
     }
+}
+
+/// The name changes with the cover, so an outdated thumbnail is never shown.
+fn thumbnail_name(id: &str, page: &Page) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update([thumb::VERSION]);
+    hasher.update(page.size.to_le_bytes());
+    hasher.update(page.mtime_ns.to_le_bytes());
+    hasher.update(page.kind.mime());
+    hasher.update(&page.name);
+    let digest: String = hasher.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{id}-{digest}.jpg")
+}
+
+/// Touches only names this program gives, in case the folder held other files.
+fn remove_thumbnails(folder: &Path, unwanted: impl Fn(&str) -> bool) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if is_ours(name) && unwanted(name) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn is_ours(name: &str) -> bool {
+    match name.rsplit_once('.') {
+        Some((stem, "jpg")) => {
+            stem.len() == 49
+                && stem.bytes().enumerate().all(|(at, byte)| match at {
+                    32 => byte == b'-',
+                    _ => byte.is_ascii_hexdigit(),
+                })
+        }
+        Some((stem, UNFINISHED)) => !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+fn shares(pixels: u64, bytes: i64) -> u32 {
+    let by_pixels = pixels.div_ceil(thumb::MAX_PIXELS / u64::from(THUMBNAIL_SHARES));
+    let by_bytes = bytes
+        .unsigned_abs()
+        .div_ceil(media::MAX_IMAGE_BYTES / u64::from(THUMBNAIL_SHARES));
+    by_pixels
+        .max(by_bytes)
+        .clamp(1, THUMBNAIL_SHARES.into())
+        .try_into()
+        .unwrap_or(THUMBNAIL_SHARES)
 }
 
 /// Joins stored relative paths to the root, refusing anything that leaves it or
@@ -162,6 +316,34 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use tempfile::TempDir;
+
+    #[test]
+    fn only_names_of_thumbnails_are_removed() {
+        let folder = TempDir::new().unwrap();
+        let ours = format!("{}-{}.jpg", "a1".repeat(16), "0f".repeat(8));
+        for name in [&ours, "7.tmp", "cover.jpg", "notes.tmp", "x.txt"] {
+            fs::write(folder.path().join(name), b"x").unwrap();
+        }
+
+        remove_thumbnails(folder.path(), |_| true).unwrap();
+
+        let mut left: Vec<_> = fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["cover.jpg", "notes.tmp", "x.txt"]);
+    }
+
+    #[test]
+    fn large_covers_take_more_of_the_shares() {
+        assert_eq!(shares(1, 1), 1);
+        assert_eq!(shares(20_000_000, 1), 1);
+        assert_eq!(shares(20_000_001, 1), 2);
+        assert_eq!(shares(thumb::MAX_PIXELS, 1), THUMBNAIL_SHARES);
+        assert_eq!(shares(1, 100 * 1024 * 1024), THUMBNAIL_SHARES);
+        assert_eq!(shares(u64::MAX, i64::MAX), THUMBNAIL_SHARES);
+    }
 
     #[test]
     fn resolve_accepts_files_below_the_root() {

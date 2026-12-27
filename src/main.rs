@@ -1,6 +1,5 @@
 use shelf::cli::{self, Options};
 use shelf::library::{Library, Summary};
-use shelf::store::Store;
 use shelf::web;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
@@ -63,9 +62,9 @@ fn open_library(options: &Options) -> Result<Arc<Library>, String> {
         .mode(0o700)
         .create(&options.data)
         .map_err(|error| format!("--data のフォルダを作れません（{error}）．"))?;
-    let store = Store::open(&options.data.join("shelf.db"))
-        .map_err(|error| format!("保存用のデータベースを開けません（{error}）．"))?;
-    Ok(Arc::new(Library::new(root, store)))
+    let library = Library::open(root, &options.data)
+        .map_err(|error| format!("--data の保存内容を開けません（{error}）．"))?;
+    Ok(Arc::new(library))
 }
 
 async fn rescan_periodically(library: Arc<Library>) {

@@ -5,4 +5,5 @@ pub mod natural;
 pub mod reconcile;
 pub mod scan;
 pub mod store;
+pub mod thumb;
 pub mod web;
