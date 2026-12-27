@@ -11,13 +11,13 @@
 - `src/library.rs`: スキャンと保存をつなぎ，ページの原本を読み，サムネイルを保管する
 - `src/search.rs`: 表記のゆれをそろえ，検索する（純粋な関数）．索引はメモリに置く
 - `src/web.rs`: HTTP．`templates/` が HTML
-- `src/assets.rs`: 埋め込む画面のファイル．`build.rs` が pdf.js の一覧を作る
+- `src/assets.rs`: 埋め込む画面のファイル．`build.rs` が `web/src/` を `tsc` で変換し，pdf.js の一覧を作る
 - `web/src/list.ts`: 一覧．最初の描画より前に動かすので，モジュールにせず `<head>` で読む
 - `web/src/search.ts`: 検索欄．結果の HTML はサーバーが作る
 - `web/src/reader.ts`: リーダー．画像と PDF の違いは `images.ts` と `pdf.ts` に閉じ込める
 - `nav.ts`，`pages.ts`，`progress.ts`，`spread.ts`，`swipe.ts`，`layout.ts`，`renewal.ts`: リーダーのうち，DOM に触れない処理
 - `web/vendor/`: pdf.js．手で直さず，中の `README.md` の手順で入れ替える
-- `web/dist/`: `web/src/` を変換したもの．手で直さず，変換し直して一緒にコミットする
+- `scripts/install-typescript.sh`: `mise.toml` で固定した TypeScript を入れる．CI と Docker が使う
 - `web/src/` にモジュールを足したら，`src/assets.rs` の一覧にも足す
 
 ## 守ること

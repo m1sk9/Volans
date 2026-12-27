@@ -27,6 +27,11 @@ jobs:
         with:
           prefix-key: "volans/gh-actions-cache"
 
+      - name: Install the TypeScript pinned in mise.toml
+        run: |
+          scripts/install-typescript.sh "$RUNNER_TEMP/typescript"
+          echo "$RUNNER_TEMP/typescript/lib" >> "$GITHUB_PATH"
+
       - name: Run rustfmt
         run: cargo fmt --check
 
@@ -44,22 +49,14 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install the TypeScript pinned in mise.toml
-        env:
-          PLATFORM: linux-x64
         run: |
-          section=$(sed -n "/platforms\.${PLATFORM}\]/,/^\$/p" mise.toml)
-          url=$(sed -n 's/^url = "\(.*\)"$/\1/p' <<< "$section")
-          checksum=$(sed -n 's/^checksum = "sha256:\(.*\)"$/\1/p' <<< "$section")
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/typescript.tgz" "$url"
-          echo "$checksum  $RUNNER_TEMP/typescript.tgz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/typescript"
-          tar -xzf "$RUNNER_TEMP/typescript.tgz" -C "$RUNNER_TEMP/typescript" --strip-components=1
+          scripts/install-typescript.sh "$RUNNER_TEMP/typescript"
           echo "$RUNNER_TEMP/typescript/lib" >> "$GITHUB_PATH"
 
       - name: Check types
         run: tsc -p web/tsconfig.test.json
 
-      - name: Run test and compare web/dist with web/src
+      - name: Run test
         run: node --test "web/test/*.test.ts"
 
   image:

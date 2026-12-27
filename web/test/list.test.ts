@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
-const script = readFileSync(fileURLToPath(new URL("../dist/list.js", import.meta.url)), "utf8");
+const source = fileURLToPath(new URL("../src/list.ts", import.meta.url));
+const script = stripTypeScriptTypes(readFileSync(source, "utf8"));
 
 type Listener = (event: { target: unknown; detail: number }) => void;
 

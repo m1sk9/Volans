@@ -9,7 +9,14 @@ FROM chef AS cook
 COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --locked --recipe-path recipe.json
 
+FROM chef AS typescript
+COPY mise.toml ./
+COPY scripts/install-typescript.sh scripts/
+RUN scripts/install-typescript.sh /typescript
+
 FROM cook AS builder
+COPY --from=typescript /typescript /typescript
+ENV PATH="/typescript/lib:$PATH"
 COPY . .
 RUN cargo build --release --locked --bin volans
 RUN mkdir /data

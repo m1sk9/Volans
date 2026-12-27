@@ -16,7 +16,7 @@ macro_rules! script {
         (
             concat!($name, ".js"),
             JS,
-            include_bytes!(concat!("../web/dist/", $name, ".js")).as_slice(),
+            include_bytes!(concat!(env!("OUT_DIR"), "/web/", $name, ".js")).as_slice(),
         )
     };
 }
