@@ -15,7 +15,7 @@
 - `web/src/list.ts`: 一覧．最初の描画より前に動かすので，モジュールにせず `<head>` で読む
 - `web/src/search.ts`: 検索欄．結果の HTML はサーバーが作る
 - `web/src/reader.ts`: リーダー．画像と PDF の違いは `images.ts` と `pdf.ts` に閉じ込める
-- `nav.ts`，`pages.ts`，`progress.ts`，`spread.ts`，`swipe.ts`，`layout.ts`: リーダーのうち，DOM に触れない処理
+- `nav.ts`，`pages.ts`，`progress.ts`，`spread.ts`，`swipe.ts`，`layout.ts`，`renewal.ts`: リーダーのうち，DOM に触れない処理
 - `web/vendor/`: pdf.js．手で直さず，中の `README.md` の手順で入れ替える
 - `web/dist/`: `web/src/` を変換したもの．手で直さず，変換し直して一緒にコミットする
 - `web/src/` にモジュールを足したら，`src/assets.rs` の一覧にも足す

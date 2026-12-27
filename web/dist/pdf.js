@@ -16,7 +16,10 @@ var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExte
     return path;
 };
 import { canvasScale } from "./layout.js";
+import { Renewer } from "./renewal.js";
 const PDFJS = "/static/pdfjs/";
+/** pdf.js never lets go of a part of the file it has read. */
+const BYTES_KEPT = 64 * 1024 * 1024;
 export class PdfError extends Error {
 }
 function explain(error) {
@@ -31,67 +34,88 @@ function explain(error) {
             return new PdfError("PDF を開けませんでした．");
     }
 }
-export async function pdfSource(url) {
-    let document;
+async function openPdf(url) {
+    const pdfjs = (await import(__rewriteRelativeImportExtension(`${PDFJS}pdf.min.mjs`)));
+    pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS}pdf.worker.min.mjs`;
+    const task = pdfjs.getDocument({
+        url,
+        // Only the parts of the file that the shown pages need.
+        disableAutoFetch: true,
+        disableStream: true,
+        // Keeps the browser cache out of it, which would let requests for the
+        // same file through only one after another. pdf.js has no option for that.
+        httpHeaders: { "If-Match": "*" },
+        cMapUrl: `${PDFJS}cmaps/`,
+        standardFontDataUrl: `${PDFJS}standard_fonts/`,
+        wasmUrl: `${PDFJS}wasm/`,
+        iccUrl: `${PDFJS}iccs/`,
+        // Errors only: warnings can quote the content of the file.
+        verbosity: 0,
+    });
+    let loaded = 0;
+    task.onProgress = (progress) => {
+        loaded = progress.loaded;
+    };
+    const destroy = () => {
+        task.destroy().catch(() => { });
+    };
     try {
-        const pdfjs = (await import(__rewriteRelativeImportExtension(`${PDFJS}pdf.min.mjs`)));
-        pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS}pdf.worker.min.mjs`;
-        document = await pdfjs.getDocument({
-            url,
-            // Only the parts of the file that the shown pages need.
-            disableAutoFetch: true,
-            disableStream: true,
-            // Keeps the browser cache out of it, which would let requests for the
-            // same file through only one after another. pdf.js has no option for that.
-            httpHeaders: { "If-Match": "*" },
-            cMapUrl: `${PDFJS}cmaps/`,
-            standardFontDataUrl: `${PDFJS}standard_fonts/`,
-            wasmUrl: `${PDFJS}wasm/`,
-            iccUrl: `${PDFJS}iccs/`,
-            // Errors only: warnings can quote the content of the file.
-            verbosity: 0,
-        }).promise;
+        return { document: await task.promise, loaded: () => loaded, destroy };
     }
     catch (error) {
-        throw explain(error);
+        destroy();
+        throw error;
     }
+}
+export async function pdfSource(url) {
+    const first = await openPdf(url).catch((error) => {
+        throw explain(error);
+    });
+    const pageCount = first.document.numPages;
+    const pdf = new Renewer(first, () => openPdf(url), BYTES_KEPT);
     const wide = new Map();
     async function load(number) {
-        const page = await document.getPage(number);
-        const { width, height } = page.getViewport({ scale: 1 });
-        wide.set(number, width > height);
-        return { page, ratio: width / height };
+        const { value, release } = pdf.acquire();
+        try {
+            const page = await value.document.getPage(number);
+            const { width, height } = page.getViewport({ scale: 1 });
+            wide.set(number, width > height);
+            return new PdfPageView(number, page, width / height, release);
+        }
+        catch (error) {
+            release();
+            throw error;
+        }
     }
     return {
-        pageCount: document.numPages,
+        pageCount,
         // A drawn page takes tens of megabytes, unlike a compressed picture.
         reach: { ahead: 1, behind: 0 },
         isWide: (page) => wide.get(page) ?? false,
         async survey() {
             let found = false;
-            for (let number = 1; number <= document.numPages; number += 1) {
+            for (let number = 1; number <= pageCount; number += 1) {
                 if (!wide.has(number)) {
-                    await load(number).catch(() => wide.set(number, false));
+                    await load(number).then((page) => page.release(), () => wide.set(number, false));
                     found ||= wide.get(number) === true;
                 }
             }
             return found;
         },
-        async open(number, signal) {
-            const { page, ratio } = await load(number);
-            signal.throwIfAborted();
-            return new PdfPageView(number, page, ratio);
-        },
+        // The cache releases a page that arrives after it was given up.
+        open: load,
     };
 }
 class PdfPageView {
     element = document.createElement("div");
     ratio;
     #page;
+    #letGo;
     #canvas;
     #drawing;
-    constructor(number, page, ratio) {
+    constructor(number, page, ratio, letGo) {
         this.#page = page;
+        this.#letGo = letGo;
         this.ratio = ratio;
         this.element.role = "img";
         this.element.ariaLabel = `${number} ページ`;
@@ -133,6 +157,7 @@ class PdfPageView {
         discard(this.#canvas);
         this.#canvas = undefined;
         this.#page.cleanup();
+        this.#letGo();
     }
 }
 /** Frees the pixels at once instead of when the canvas is collected. */
