@@ -5,25 +5,24 @@
 ## 必要なもの
 
 - Rust（stable 1.89 以降）
-- Node.js 24 以降と pnpm
+
+画面のコードを変えないかぎり，ほかの道具は要りません．
 
 ## 起動
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm run build
-node tools/make-sample.mjs local/library
+cargo run --example make-sample -- local/library
 cargo run -- --library local/library --data local/data --no-auth
 ```
 
 <http://127.0.0.1:4870> を開きます．終了は Ctrl+C です．
 
-3 行目は，ページ番号だけを描いた試用データを作ります．自分のフォルダを使うときは省き，`--library` にそのフォルダを指定してください．`web/src` を変えたときは，`pnpm run build` からやり直します．
+1 行目は，ページ番号だけを描いた試用データを作ります．自分のフォルダを使うときは省き，`--library` にそのフォルダを指定してください．
 
 | 引数 | 内容 |
 |---|---|
 | `--library` | 蔵書フォルダ．読むだけで，何も書き込みません |
-| `--data` | 索引と読んだ位置の保存先．蔵書の外に置きます．なければ作ります |
+| `--data` | 索引，読んだ位置，表紙のサムネイルの保存先．蔵書の外に置きます．なければ作ります |
 | `--no-auth` | 認証なしで動かします．認証は未実装なので，いまは必須です |
 | `--listen` | 待ち受け先．既定は `127.0.0.1:4870` で，変えられるのはポートだけです |
 
@@ -35,18 +34,41 @@ cargo run -- --library local/library --data local/data --no-auth
 - 60 秒以内に変わったフォルダは，コピー中とみなして見送り，後で自動的に取り込みます．
 - フォルダの名前や場所を変えても，読んだ位置を引き継ぎます．ただし，同時に中身も変えると別の作品になります．
 
-スキャンは，起動時，10 分ごと，「再スキャン」を押したときに行います．
+スキャンは，起動時，10 分ごと，再スキャンのボタンを押したときに行います．
 
-## キー操作
+## 表紙
 
-| キー | 動作 |
+1 ページ目から長辺 800px の JPEG を作り，`--data` の `thumbs` に置きます．作るのは初めて表示するときです．1 ページ目が変わったら作り直し，作品がなくなったら消します．8,000 万画素を超える画像と壊れた画像は，題名だけの札になります．
+
+一覧の右上のボタンで，サムネイルを隠せます．選択はブラウザが覚え，隠している間は読み込みません．
+
+## 読むときの操作
+
+すべての作品を右綴じとして扱います．
+
+| 操作 | 動作 |
 |---|---|
-| `←` `→` | めくる（右綴じでは `←` が次） |
-| `Space` / `Shift+Space` | 次 / 前 |
+| 画面の左 4 割を押す，`←`，`Space` | 次のページ |
+| 画面の右 4 割を押す，`→`，`Shift+Space` | 前のページ |
+| 画面の中央を押す | 操作部を出す，隠す |
+| 下のスライダー | ページを選ぶ |
 | `Home` / `End` | 最初 / 最後 |
-| `D` | 綴じ方向の切り替え（作品ごとに保存） |
-| `F` | 全画面 |
+| `F` | 全画面の切り替え |
 | `Esc` | 一覧へ戻る |
+
+## 画面のコードを変えるとき
+
+`web/src` の TypeScript を変換した `web/dist` も，リポジトリに入れています．変えたときは変換し直し，両方をコミットします．
+
+変換には TypeScript 7 の実行ファイルだけを使います．版とチェックサムは `mise.toml` で固定してあり，[mise](https://mise.jdx.dev) で用意できます．
+
+```sh
+mise trust
+mise install
+mise exec -- tsc -p web/tsconfig.json
+```
+
+mise を使わない場合は，`mise.toml` にある URL から自分の環境のものを取り，チェックサムを確かめてから展開します．中の `package/lib` を `PATH` に加えると，`tsc` を直接使えます．
 
 ## テスト
 
@@ -54,8 +76,8 @@ cargo run -- --library local/library --data local/data --no-auth
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-pnpm run check
-pnpm test
+mise exec -- tsc -p web/tsconfig.test.json
+mise exec -- node --test "web/test/*.test.ts"
 ```
 
-Rust のビルドは `web/dist` を取り込むので，先に `pnpm run build` が必要です．
+最後の 1 行には Node.js 24 以降が要ります．パッケージは使いません．`web/dist` が `web/src` と食い違っていれば，ここで失敗します．
