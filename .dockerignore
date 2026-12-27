@@ -1,0 +1,15 @@
+# An allowlist, because a list of exclusions would let a new private folder in.
+*
+
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!LICENSE*
+!NOTICE*
+!src/
+!templates/
+!web/dist/
+!web/static/
+!web/vendor/
+
+**/.DS_Store
