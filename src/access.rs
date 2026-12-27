@@ -11,6 +11,8 @@ use tokio::sync::Mutex;
 pub const HEADER: &str = "cf-access-jwt-assertion";
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(3600);
 
+/// How far the clock here may be off from the one of Cloudflare.
+const CLOCK_SKEW: Duration = Duration::from_secs(30);
 const TEAM_SUFFIX: &str = ".cloudflareaccess.com";
 const MAX_RESPONSE: u64 = 256 * 1024;
 
@@ -163,7 +165,7 @@ impl Access {
         validation.set_audience(&[&settings.audience]);
         validation.set_required_spec_claims(&["exp", "iss", "aud"]);
         validation.validate_nbf = true;
-        validation.leeway = 0;
+        validation.leeway = CLOCK_SKEW.as_secs();
         Self {
             source,
             validation,

@@ -189,10 +189,10 @@ async fn tokens_with_wrong_claims_are_refused() {
     let app = App::new(url, LONG);
     let now = get_current_timestamp();
     for claims in [
-        with("exp", json!(now - 5)),
+        with("exp", json!(now - 3600)),
         with("exp", json!("soon")),
         without("exp"),
-        with("nbf", json!(now + 30)),
+        with("nbf", json!(now + 3600)),
         with("nbf", json!("later")),
         with("aud", json!(["other"])),
         with("aud", json!([])),
@@ -203,6 +203,24 @@ async fn tokens_with_wrong_claims_are_refused() {
     ] {
         let token = sign(Some("a"), KEY_A, &claims);
         assert_eq!(app.open(&token).await, StatusCode::FORBIDDEN, "{claims}");
+    }
+}
+
+#[tokio::test]
+async fn a_clock_may_be_off_by_30_seconds() {
+    let (_, url) = serve_certs(certs(&[("a", KEY_A)])).await;
+    let app = App::new(url, LONG);
+    // Time goes on during the test. Where that would change the answer, a few
+    // seconds are left to the limit.
+    for (name, offset, status) in [
+        ("exp", -25, StatusCode::OK),
+        ("exp", -31, StatusCode::FORBIDDEN),
+        ("nbf", 30, StatusCode::OK),
+        ("nbf", 36, StatusCode::FORBIDDEN),
+    ] {
+        let time = get_current_timestamp().checked_add_signed(offset).unwrap();
+        let token = sign(Some("a"), KEY_A, &with(name, json!(time)));
+        assert_eq!(app.open(&token).await, status, "{name} {offset}");
     }
 }
 
