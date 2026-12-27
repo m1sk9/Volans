@@ -15,17 +15,16 @@
       <input id="page-input" inputmode="numeric" autocomplete="off" aria-label="ページ番号" size="4">
       / {{ page_count }}
     </form>
-    <button id="direction" type="button" title="綴じ方向を切り替える（D）">右綴じ</button>
     <button id="fullscreen" type="button" title="全画面を切り替える（F）">全画面</button>
   </header>
   <main>
-    <button id="left" type="button">‹</button>
+    <button id="left" type="button" aria-label="次のページ">‹</button>
     <div class="stage">
       <img id="page" alt="" hidden>
       <p id="message" role="status"></p>
     </div>
-    <button id="right" type="button">›</button>
+    <button id="right" type="button" aria-label="前のページ">›</button>
   </main>
-  <footer>← → / Space: めくる　Home / End: 最初・最後　D: 綴じ方向　F: 全画面　Esc: 一覧</footer>
+  <footer>← → / Space: めくる　Home / End: 最初・最後　F: 全画面　Esc: 一覧</footer>
 </body>
 </html>

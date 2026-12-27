@@ -2,9 +2,10 @@ use crate::media::ImageKind;
 use crate::reconcile::{Found, Known, reconcile};
 use crate::scan::{Fingerprint, Issue, IssueReason, KnownPages, Page, Scan, Work};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+// `work_settings` stays although nothing uses it now: every work is right-bound,
+// but choices saved by the first version are kept in case they come back.
 const SCHEMA_V1: &str = "
     CREATE TABLE works (
         id TEXT PRIMARY KEY,
@@ -68,30 +69,6 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    #[default]
-    Rtl,
-    Ltr,
-}
-
-impl Direction {
-    fn code(self) -> &'static str {
-        match self {
-            Self::Rtl => "rtl",
-            Self::Ltr => "ltr",
-        }
-    }
-
-    fn from_code(code: &str) -> Self {
-        match code {
-            "ltr" => Self::Ltr,
-            _ => Self::Rtl,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
@@ -112,7 +89,6 @@ pub struct Details {
     pub title: String,
     pub page_count: u32,
     pub page: u32,
-    pub direction: Direction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,22 +252,16 @@ impl Store {
             .query_row(
                 "SELECT title,
                         (SELECT COUNT(*) FROM pages WHERE work_id = id),
-                        (SELECT page FROM progress WHERE work_id = id),
-                        (SELECT direction FROM work_settings WHERE work_id = id)
+                        (SELECT page FROM progress WHERE work_id = id)
                  FROM works WHERE id = ?1 AND missing_since IS NULL",
                 params![id],
                 |row| {
                     let page_count: u32 = row.get(1)?;
                     let page: Option<u32> = row.get(2)?;
-                    let direction: Option<String> = row.get(3)?;
                     Ok(Details {
                         title: row.get(0)?,
                         page_count,
                         page: page.unwrap_or(1).min(page_count),
-                        direction: direction
-                            .as_deref()
-                            .map(Direction::from_code)
-                            .unwrap_or_default(),
                     })
                 },
             )
@@ -318,38 +288,20 @@ impl Store {
         }))
     }
 
-    pub fn update(
-        &mut self,
-        id: &str,
-        page: Option<u32>,
-        direction: Option<Direction>,
-        now: i64,
-    ) -> Result<Update> {
+    pub fn update(&mut self, id: &str, page: u32, now: i64) -> Result<Update> {
         let Some(details) = self.details(id)? else {
             return Ok(Update::UnknownWork);
         };
-        if page.is_some_and(|page| page == 0 || page > details.page_count) {
+        if page == 0 || page > details.page_count {
             return Ok(Update::PageOutOfRange);
         }
-        let transaction = self.connection.transaction()?;
-        if let Some(page) = page {
-            transaction.execute(
-                "INSERT INTO progress (work_id, page, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (work_id) DO UPDATE
-                 SET page = excluded.page, updated_at = excluded.updated_at
-                 WHERE page <> excluded.page",
-                params![id, page, now],
-            )?;
-        }
-        if let Some(direction) = direction {
-            transaction.execute(
-                "INSERT INTO work_settings (work_id, direction) VALUES (?1, ?2)
-                 ON CONFLICT (work_id) DO UPDATE SET direction = excluded.direction
-                 WHERE direction <> excluded.direction",
-                params![id, direction.code()],
-            )?;
-        }
-        transaction.commit()?;
+        self.connection.execute(
+            "INSERT INTO progress (work_id, page, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (work_id) DO UPDATE
+             SET page = excluded.page, updated_at = excluded.updated_at
+             WHERE page <> excluded.page",
+            params![id, page, now],
+        )?;
         Ok(Update::Saved)
     }
 
@@ -502,11 +454,11 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_work_keeps_its_id_position_and_direction() {
+    fn a_renamed_work_keeps_its_id_and_position() {
         let (_data, mut store) = open();
         store.apply_scan(&scan(vec![work("old", 1)]), 1).unwrap();
         let id = id_at(&store, "old").unwrap();
-        store.update(&id, Some(2), Some(Direction::Ltr), 2).unwrap();
+        store.update(&id, 2, 2).unwrap();
 
         store
             .apply_scan(&scan(vec![work("moved/new", 1)]), 3)
@@ -515,7 +467,7 @@ mod tests {
         assert_eq!(id_at(&store, "moved/new"), Some(id.clone()));
         let details = store.details(&id).unwrap().unwrap();
         assert_eq!(details.title, "new");
-        assert_eq!((details.page, details.direction), (2, Direction::Ltr));
+        assert_eq!(details.page, 2);
     }
 
     #[test]
@@ -543,7 +495,7 @@ mod tests {
         let (_data, mut store) = open();
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
-        store.update(&id, Some(3), None, 2).unwrap();
+        store.update(&id, 3, 2).unwrap();
 
         store.apply_scan(&scan(vec![]), 3).unwrap();
         assert!(store.entries().unwrap().is_empty());
@@ -590,7 +542,7 @@ mod tests {
         let (_data, mut store) = open();
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
-        store.update(&id, Some(3), None, 2).unwrap();
+        store.update(&id, 3, 2).unwrap();
 
         let mut shorter = work("a", 2);
         shorter.pages.truncate(2);
@@ -605,15 +557,9 @@ mod tests {
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
 
-        assert_eq!(
-            store.update("none", Some(1), None, 2).unwrap(),
-            Update::UnknownWork
-        );
+        assert_eq!(store.update("none", 1, 2).unwrap(), Update::UnknownWork);
         for page in [0, 4] {
-            assert_eq!(
-                store.update(&id, Some(page), None, 2).unwrap(),
-                Update::PageOutOfRange
-            );
+            assert_eq!(store.update(&id, page, 2).unwrap(), Update::PageOutOfRange);
         }
         assert_eq!(store.entries().unwrap()[0].progress, None);
     }
@@ -623,7 +569,7 @@ mod tests {
         let (data, mut store) = open();
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
-        store.update(&id, Some(2), None, 2).unwrap();
+        store.update(&id, 2, 2).unwrap();
         drop(store);
 
         let store = Store::open(&data.path().join("shelf.db")).unwrap();

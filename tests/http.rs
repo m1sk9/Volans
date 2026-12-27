@@ -189,23 +189,15 @@ async fn a_page_replaced_after_the_scan_is_not_served() {
 }
 
 #[tokio::test]
-async fn the_position_and_direction_are_saved() {
+async fn the_position_is_saved() {
     let app = App::new();
-    assert_eq!(
-        app.state().await,
-        json!({"pageCount": 3, "page": 1, "direction": "rtl"})
-    );
+    assert_eq!(app.state().await, json!({"pageCount": 3, "page": 1}));
 
     let path = format!("/api/works/{}/progress", app.id());
-    for change in [json!({"page": 2}), json!({"direction": "ltr"})] {
-        let status = app.post(&path, change).await.status();
-        assert_eq!(status, StatusCode::NO_CONTENT);
-    }
+    let status = app.post(&path, json!({"page": 2})).await.status();
 
-    assert_eq!(
-        app.state().await,
-        json!({"pageCount": 3, "page": 2, "direction": "ltr"})
-    );
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(app.state().await, json!({"pageCount": 3, "page": 2}));
 }
 
 #[tokio::test]
@@ -217,7 +209,7 @@ async fn invalid_positions_are_refused() {
         json!({"page": 4}),
         json!({"page": -1}),
         json!({"page": "2"}),
-        json!({"direction": "up"}),
+        json!({}),
         json!({"path": "x"}),
     ] {
         assert!(app.post(&path, change).await.status().is_client_error());

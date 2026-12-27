@@ -1,9 +1,7 @@
 import {
   type Action,
-  type Direction,
   actionForKey,
   actionForSide,
-  opposite,
   parsePage,
   targetPage,
 } from "./nav.ts";
@@ -13,7 +11,6 @@ import { ProgressSaver } from "./progress.ts";
 interface Work {
   pageCount: number;
   page: number;
-  direction: Direction;
 }
 
 function element<T extends HTMLElement>(id: string, type: new () => T): T {
@@ -28,7 +25,6 @@ const image = element("page", HTMLImageElement);
 const message = element("message", HTMLElement);
 const pageForm = element("page-form", HTMLFormElement);
 const pageInput = element("page-input", HTMLInputElement);
-const directionButton = element("direction", HTMLButtonElement);
 const fullscreenButton = element("fullscreen", HTMLButtonElement);
 const leftButton = element("left", HTMLButtonElement);
 const rightButton = element("right", HTMLButtonElement);
@@ -44,12 +40,12 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return response;
 }
 
-async function save(body: { page: number } | { direction: Direction }): Promise<void> {
+async function save(page: number): Promise<void> {
   try {
     await request(`${api}/progress`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ page }),
       keepalive: true,
     });
   } catch (error) {
@@ -59,11 +55,11 @@ async function save(body: { page: number } | { direction: Direction }): Promise<
 }
 
 function start(work: Work): void {
-  let { page, direction } = work;
+  let { page } = work;
   const pages = new PageCache(work.pageCount, async (number, signal) =>
     (await request(`${api}/pages/${number}`, { signal })).blob(),
   );
-  const progress = new ProgressSaver(page, (number) => save({ page: number }));
+  const progress = new ProgressSaver(page, save);
 
   async function show(): Promise<void> {
     const wanted = page;
@@ -98,13 +94,6 @@ function start(work: Work): void {
     }
   }
 
-  function showDirection(): void {
-    directionButton.textContent = direction === "rtl" ? "右綴じ" : "左綴じ";
-    for (const [button, side] of [[leftButton, "left"], [rightButton, "right"]] as const) {
-      button.ariaLabel = actionForSide(side, direction) === "next" ? "次のページ" : "前のページ";
-    }
-  }
-
   async function leave(): Promise<void> {
     await progress.flush();
     location.assign(listLink.href);
@@ -112,11 +101,6 @@ function start(work: Work): void {
 
   function run(action: Action): void {
     switch (action) {
-      case "direction":
-        direction = opposite(direction);
-        showDirection();
-        save({ direction }).catch(() => {});
-        break;
       case "fullscreen":
         (document.fullscreenElement
           ? document.exitFullscreen()
@@ -140,31 +124,30 @@ function start(work: Work): void {
     if (event.key === " " && event.target instanceof HTMLButtonElement) {
       return;
     }
-    const action = actionForKey(event, direction);
+    const action = actionForKey(event);
     if (!action) {
       return;
     }
     event.preventDefault();
-    const turnsPage = !["direction", "fullscreen", "list"].includes(action);
+    const turnsPage = !["fullscreen", "list"].includes(action);
     if (!event.repeat || turnsPage) {
       run(action);
     }
   });
 
-  function onClick(button: HTMLButtonElement, action: () => Action): void {
+  function onClick(button: HTMLButtonElement, action: Action): void {
     button.addEventListener("click", (event) => {
       // Mouse clicks only: keyboard users need the focus to stay here, while
       // after a mouse click the space bar should turn pages again.
       if (event.detail > 0) {
         button.blur();
       }
-      run(action());
+      run(action);
     });
   }
-  onClick(leftButton, () => actionForSide("left", direction));
-  onClick(rightButton, () => actionForSide("right", direction));
-  onClick(directionButton, () => "direction");
-  onClick(fullscreenButton, () => "fullscreen");
+  onClick(leftButton, actionForSide("left"));
+  onClick(rightButton, actionForSide("right"));
+  onClick(fullscreenButton, "fullscreen");
 
   pageForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -194,7 +177,6 @@ function start(work: Work): void {
   });
   window.addEventListener("pagehide", () => void progress.flush());
 
-  showDirection();
   void show();
 }
 

@@ -4,7 +4,6 @@ import {
   type Key,
   actionForKey,
   actionForSide,
-  opposite,
   pagesToKeep,
   parsePage,
   targetPage,
@@ -21,45 +20,28 @@ function key(name: string, modifiers: Partial<Key> = {}): Key {
   };
 }
 
-test("in a right-bound work the left arrow goes forward", () => {
-  assert.equal(actionForKey(key("ArrowLeft"), "rtl"), "next");
-  assert.equal(actionForKey(key("ArrowRight"), "rtl"), "previous");
+test("the left arrow and the left side go forward", () => {
+  assert.equal(actionForKey(key("ArrowLeft")), "next");
+  assert.equal(actionForKey(key("ArrowRight")), "previous");
+  assert.equal(actionForSide("left"), "next");
+  assert.equal(actionForSide("right"), "previous");
 });
 
-test("in a left-bound work the right arrow goes forward", () => {
-  assert.equal(actionForKey(key("ArrowLeft"), "ltr"), "previous");
-  assert.equal(actionForKey(key("ArrowRight"), "ltr"), "next");
-});
-
-test("on-screen buttons follow the same sides as the arrows", () => {
-  assert.equal(actionForSide("left", "rtl"), "next");
-  assert.equal(actionForSide("right", "rtl"), "previous");
-  assert.equal(actionForSide("left", "ltr"), "previous");
-  assert.equal(actionForSide("right", "ltr"), "next");
-});
-
-test("the other keys do not depend on the direction", () => {
-  for (const direction of ["rtl", "ltr"] as const) {
-    assert.equal(actionForKey(key(" "), direction), "next");
-    assert.equal(actionForKey(key(" ", { shiftKey: true }), direction), "previous");
-    assert.equal(actionForKey(key("Home"), direction), "first");
-    assert.equal(actionForKey(key("End"), direction), "last");
-    assert.equal(actionForKey(key("f"), direction), "fullscreen");
-    assert.equal(actionForKey(key("D", { shiftKey: true }), direction), "direction");
-    assert.equal(actionForKey(key("Escape"), direction), "list");
-    assert.equal(actionForKey(key("x"), direction), null);
-  }
+test("the other keys", () => {
+  assert.equal(actionForKey(key(" ")), "next");
+  assert.equal(actionForKey(key(" ", { shiftKey: true })), "previous");
+  assert.equal(actionForKey(key("Home")), "first");
+  assert.equal(actionForKey(key("End")), "last");
+  assert.equal(actionForKey(key("f")), "fullscreen");
+  assert.equal(actionForKey(key("F", { shiftKey: true })), "fullscreen");
+  assert.equal(actionForKey(key("Escape")), "list");
+  assert.equal(actionForKey(key("d")), null);
 });
 
 test("browser shortcuts are left alone", () => {
-  assert.equal(actionForKey(key("f", { metaKey: true }), "rtl"), null);
-  assert.equal(actionForKey(key("d", { ctrlKey: true }), "rtl"), null);
-  assert.equal(actionForKey(key("ArrowLeft", { altKey: true }), "rtl"), null);
-});
-
-test("switching the direction twice returns to the start", () => {
-  assert.equal(opposite("rtl"), "ltr");
-  assert.equal(opposite("ltr"), "rtl");
+  assert.equal(actionForKey(key("f", { metaKey: true })), null);
+  assert.equal(actionForKey(key("f", { ctrlKey: true })), null);
+  assert.equal(actionForKey(key("ArrowLeft", { altKey: true })), null);
 });
 
 test("page turns stop at both ends", () => {
@@ -68,7 +50,7 @@ test("page turns stop at both ends", () => {
   assert.equal(targetPage("previous", 1, 5), 1);
   assert.equal(targetPage("first", 3, 5), 1);
   assert.equal(targetPage("last", 3, 5), 5);
-  assert.equal(targetPage("direction", 3, 5), 3);
+  assert.equal(targetPage("fullscreen", 3, 5), 3);
 });
 
 test("a typed page is clamped, and anything but digits is refused", () => {

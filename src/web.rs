@@ -1,7 +1,7 @@
 use crate::library::{self, Library, unix_seconds};
 use crate::natural::{NaturalKey, display_name};
 use crate::scan::IssueReason;
-use crate::store::{Direction, Entry, Update};
+use crate::store::{Entry, Update};
 use askama::Template;
 use axum::extract::{MatchedPath, Path, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -262,7 +262,6 @@ async fn reader(
 struct WorkBody {
     page_count: u32,
     page: u32,
-    direction: Direction,
 }
 
 async fn work(
@@ -275,7 +274,6 @@ async fn work(
     Ok(Json(WorkBody {
         page_count: details.page_count,
         page: details.page,
-        direction: details.direction,
     }))
 }
 
@@ -293,8 +291,7 @@ async fn page(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveBody {
-    page: Option<u32>,
-    direction: Option<Direction>,
+    page: u32,
 }
 
 async fn save(
@@ -304,9 +301,7 @@ async fn save(
 ) -> Result<StatusCode, Failure> {
     let update = blocking(library, move |library| {
         let now = unix_seconds(SystemTime::now());
-        Ok(library
-            .store()
-            .update(&id, body.page, body.direction, now)?)
+        Ok(library.store().update(&id, body.page, now)?)
     })
     .await?;
     match update {
