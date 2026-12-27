@@ -85,6 +85,25 @@ impl App {
             .collect()
     }
 
+    fn add_pdf(&self, name: &str, body: &[u8]) -> String {
+        fs::write(self.root.path().join(name), body).unwrap();
+        self.rescan();
+        let entries = self.library.store().entries().unwrap();
+        let mut entries = entries.into_iter();
+        let entry = entries.find(|entry| entry.path == name.as_bytes());
+        entry.unwrap().id
+    }
+
+    async fn range(&self, id: &str, range: &str) -> Response<Body> {
+        let request = request(Method::GET, &format!("/api/works/{id}/file"))
+            .header(header::RANGE, range)
+            // What the reader sends along.
+            .header(header::IF_MATCH, "*")
+            .body(Body::empty())
+            .unwrap();
+        self.send(request).await
+    }
+
     async fn thumbnail(&self) -> Response<Body> {
         self.get(&format!("/api/works/{}/thumb", self.id())).await
     }
@@ -100,6 +119,12 @@ fn request(method: Method, path: &str) -> axum::http::request::Builder {
         .method(method)
         .uri(path)
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
+}
+
+fn pdf_body() -> Vec<u8> {
+    let mut body = b"%PDF-1.7\n".to_vec();
+    body.extend((0..1000_u32).flat_map(u32::to_le_bytes));
+    body
 }
 
 fn png(number: u32) -> Vec<u8> {
@@ -128,7 +153,9 @@ async fn every_response_carries_the_security_headers() {
     let app = App::new();
     app.replace_cover(&picture(30, 40));
     let id = app.id();
-    let mut responses = Vec::new();
+    let pdf = app.add_pdf("a.pdf", &pdf_body());
+    let mut responses = vec![app.range(&pdf, "bytes=0-1").await];
+    responses.push(app.range(&pdf, "bytes=9999999-").await);
     for path in [
         "/",
         "/issues",
@@ -137,6 +164,10 @@ async fn every_response_carries_the_security_headers() {
         "/static/style.css",
         "/static/reader.js",
         "/static/list.js",
+        "/static/pdfjs/pdf.min.mjs",
+        "/static/pdfjs/none",
+        &format!("/api/works/{pdf}/file"),
+        &format!("/api/works/{id}/file"),
         "/static/none.js",
         "/no-such-route",
         "/api/rescan",
@@ -185,6 +216,10 @@ async fn unknown_works_and_pages_are_not_found() {
         "/api/works/none".to_owned(),
         "/api/works/none/pages/1".to_owned(),
         "/api/works/none/thumb".to_owned(),
+        "/api/works/none/file".to_owned(),
+        "/static/pdfjs/..%2F..%2Fsrc%2Fmain.rs".to_owned(),
+        "/static/pdfjs/../../Cargo.toml".to_owned(),
+        format!("/api/works/{id}/file"),
         "/api/works/..%2F..%2Fshelf.db/thumb".to_owned(),
         "/works/..%2F..%2Fetc%2Fpasswd".to_owned(),
         "/static/..%2FCargo.toml".to_owned(),
@@ -218,16 +253,153 @@ async fn a_page_replaced_after_the_scan_is_not_served() {
     }
 }
 
+fn state_of_the_book(page: u32) -> Value {
+    json!({
+        "kind": "images",
+        "pageCount": 3,
+        "page": page,
+        "spread": true,
+        "coverAlone": true,
+        "wide": [],
+    })
+}
+
 #[tokio::test]
-async fn the_position_is_saved() {
+async fn the_position_and_the_arrangement_are_saved() {
     let app = App::new();
-    assert_eq!(app.state().await, json!({"pageCount": 3, "page": 1}));
+    assert_eq!(app.state().await, state_of_the_book(1));
 
     let path = format!("/api/works/{}/progress", app.id());
-    let status = app.post(&path, json!({"page": 2})).await.status();
+    for change in [
+        json!({"page": 2}),
+        json!({"spread": false}),
+        json!({"coverAlone": false}),
+    ] {
+        let status = app.post(&path, change).await.status();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
 
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(app.state().await, json!({"pageCount": 3, "page": 2}));
+    let mut expected = state_of_the_book(2);
+    expected["spread"] = json!(false);
+    expected["coverAlone"] = json!(false);
+    assert_eq!(app.state().await, expected);
+}
+
+#[tokio::test]
+async fn pages_wider_than_tall_are_listed_for_the_reader() {
+    let app = App::new();
+    fs::write(
+        app.root.path().join(FOLDER).join("2.png"),
+        picture(300, 200),
+    )
+    .unwrap();
+    app.rescan();
+    assert_eq!(app.state().await["wide"], json!([2]));
+}
+
+#[tokio::test]
+async fn a_pdf_is_served_whole_or_in_the_asked_range() {
+    let app = App::new();
+    let whole = pdf_body();
+    // Neither the name nor its suffix decides the type.
+    for name in ["a.pdf", "b.png"] {
+        let id = app.add_pdf(name, &whole);
+        let response = app.get(&format!("/api/works/{id}/file")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/pdf");
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_eq!(response.headers()["content-length"], "4009");
+        assert_eq!(body(response).await, whole);
+
+        for (range, expected, content_range) in [
+            ("bytes=0-7", &whole[..8], "bytes 0-7/4009"),
+            (
+                "bytes=1000-1999",
+                &whole[1000..2000],
+                "bytes 1000-1999/4009",
+            ),
+            ("bytes=4000-", &whole[4000..], "bytes 4000-4008/4009"),
+            ("bytes=-5", &whole[4004..], "bytes 4004-4008/4009"),
+            ("bytes=4000-9999", &whole[4000..], "bytes 4000-4008/4009"),
+        ] {
+            let response = app.range(&id, range).await;
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+            assert_eq!(response.headers()["content-type"], "application/pdf");
+            assert_eq!(response.headers()["content-range"], content_range);
+            assert_eq!(body(response).await, expected);
+        }
+        let outside = app.range(&id, "bytes=4009-").await;
+        assert_eq!(outside.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(outside.headers()["content-range"], "bytes */4009");
+    }
+}
+
+#[tokio::test]
+async fn a_pdf_replaced_after_the_scan_is_not_served() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let path = app.root.path().join("a.pdf");
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("other.pdf"), pdf_body()).unwrap();
+
+    fs::write(&path, "<script>alert(1)</script>").unwrap();
+    let url = format!("/api/works/{id}/file");
+    assert_eq!(app.get(&url).await.status(), StatusCode::NOT_FOUND);
+    fs::remove_file(&path).unwrap();
+    symlink(outside.path().join("other.pdf"), &path).unwrap();
+    assert_eq!(app.get(&url).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_renamed_pdf_resumes_where_it_was() {
+    let app = App::new();
+    let id = app.add_pdf("old.pdf", &pdf_body());
+    let list = text(app.get("/").await).await;
+    assert!(list.contains("<b>old</b><i>PDF</i>") && !list.contains("続きから"));
+    app.post(
+        &format!("/api/works/{id}/progress"),
+        json!({"page": 5, "pageCount": 9}),
+    )
+    .await;
+
+    fs::rename(
+        app.root.path().join("old.pdf"),
+        app.root.path().join("new.pdf"),
+    )
+    .unwrap();
+    app.rescan();
+
+    let list = text(app.get("/").await).await;
+    assert!(list.contains("<b>new</b>") && list.contains("続きから") && list.contains("5 / 9"));
+    let state = app.get(&format!("/api/works/{id}")).await;
+    let state: Value = serde_json::from_slice(&body(state).await).unwrap();
+    assert_eq!(state["kind"], "pdf");
+    assert_eq!(
+        (&state["page"], &state["pageCount"]),
+        (&json!(5), &json!(9))
+    );
+}
+
+#[tokio::test]
+async fn only_the_pdf_worker_may_compile_webassembly() {
+    let app = App::new();
+    let csp = |response: Response<Body>| {
+        assert_eq!(response.status(), StatusCode::OK);
+        response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let worker = csp(app.get("/static/pdfjs/pdf.worker.min.mjs").await);
+    assert_eq!(
+        worker,
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+    );
+    for path in ["/", "/static/pdfjs/pdf.min.mjs", "/static/reader.js"] {
+        assert!(!csp(app.get(path).await).contains("unsafe"));
+    }
+    let wasm = app.get("/static/pdfjs/wasm/openjpeg.wasm").await;
+    assert_eq!(wasm.headers()["content-type"], "application/wasm");
 }
 
 #[tokio::test]
@@ -378,6 +550,9 @@ async fn invalid_positions_are_refused() {
         json!({"page": -1}),
         json!({"page": "2"}),
         json!({}),
+        json!({"spread": "yes"}),
+        json!({"direction": "ltr"}),
+        json!({"page": 4, "pageCount": 9}),
         json!({"path": "x"}),
     ] {
         assert!(app.post(&path, change).await.status().is_client_error());

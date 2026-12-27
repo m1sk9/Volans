@@ -1,7 +1,8 @@
+use crate::assets::{self, Asset};
 use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
 use crate::natural::{NaturalKey, display_name};
 use crate::scan::IssueReason;
-use crate::store::{Entry, Update};
+use crate::store::{Change, Entry, Update};
 use crate::thumb::Size;
 use askama::Template;
 use axum::extract::{MatchedPath, Path, Request, State};
@@ -14,10 +15,17 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::Semaphore;
+use tower_http::services::ServeFile;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' blob:; connect-src 'self'; worker-src 'self'; font-src 'self'; \
     frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+/// Only for the script of the pdf.js worker, which decodes JPEG 2000 and JBIG2
+/// with WebAssembly. A worker follows the policy of its own script, so the pages
+/// themselves stay without it. This does not allow `eval`.
+const WORKER_CSP: &str =
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'";
 
 const SECURITY_HEADERS: [(HeaderName, HeaderValue); 5] = [
     (
@@ -42,20 +50,6 @@ const SECURITY_HEADERS: [(HeaderName, HeaderValue); 5] = [
     ),
 ];
 
-const JS: &str = "text/javascript; charset=utf-8";
-const ASSETS: [(&str, &str, &str); 6] = [
-    (
-        "style.css",
-        "text/css; charset=utf-8",
-        include_str!("../web/static/style.css"),
-    ),
-    ("list.js", JS, include_str!("../web/dist/list.js")),
-    ("nav.js", JS, include_str!("../web/dist/nav.js")),
-    ("pages.js", JS, include_str!("../web/dist/pages.js")),
-    ("progress.js", JS, include_str!("../web/dist/progress.js")),
-    ("reader.js", JS, include_str!("../web/dist/reader.js")),
-];
-
 pub fn router(library: Arc<Library>, port: u16) -> Router {
     let shares = Arc::new(Semaphore::new(THUMBNAIL_SHARES as usize));
     Router::new()
@@ -64,13 +58,15 @@ pub fn router(library: Arc<Library>, port: u16) -> Router {
         .route("/works/{id}", get(reader))
         .route("/api/works/{id}", get(work))
         .route("/api/works/{id}/pages/{number}", get(page))
+        .route("/api/works/{id}/file", get(pdf))
         .route(
             "/api/works/{id}/thumb",
             get(move |library, id| thumb(library, id, shares)),
         )
         .route("/api/works/{id}/progress", post(save))
         .route("/api/rescan", post(rescan))
-        .route("/static/{name}", get(asset))
+        .route("/static/{name}", get(own_asset))
+        .route("/static/pdfjs/{*name}", get(pdfjs_asset))
         .route("/favicon.ico", get(StatusCode::NO_CONTENT))
         .route("/healthz", get(StatusCode::NO_CONTENT))
         .with_state(library)
@@ -86,7 +82,14 @@ async fn log_and_harden(request: Request, next: Next) -> Response {
         .get::<MatchedPath>()
         .map_or_else(|| "(none)".to_owned(), |path| path.as_str().to_owned());
     let mut response = next.run(request).await;
+    let worker_csp = response.extensions_mut().remove::<PdfWorker>().is_some();
     response.headers_mut().extend(SECURITY_HEADERS);
+    if worker_csp {
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(WORKER_CSP),
+        );
+    }
     tracing::info!(%method, route, status = response.status().as_u16(), "request");
     response
 }
@@ -154,7 +157,8 @@ struct Card {
     id: String,
     title: String,
     folder: String,
-    page_count: u32,
+    is_pdf: bool,
+    page_count: Option<u32>,
     page: Option<u32>,
     cover: Option<Size>,
 }
@@ -169,6 +173,7 @@ impl Card {
             id: entry.id.clone(),
             title: entry.title.clone(),
             folder,
+            is_pdf: entry.is_pdf,
             page_count: entry.page_count,
             page: entry.progress.map(|progress| progress.page),
             cover: entry.cover,
@@ -185,7 +190,7 @@ impl Card {
     }
 
     fn finished(&self) -> bool {
-        self.page == Some(self.page_count)
+        self.page.is_some() && self.page == self.page_count
     }
 }
 
@@ -208,7 +213,7 @@ async fn index(State(library): State<Arc<Library>>) -> Result<Html<String>, Fail
     entries.retain(|entry| {
         entry
             .progress
-            .is_some_and(|progress| progress.page < entry.page_count)
+            .is_some_and(|progress| Some(progress.page) != entry.page_count)
     });
     entries
         .sort_by_key(|entry| std::cmp::Reverse(entry.progress.map(|progress| progress.updated_at)));
@@ -272,28 +277,63 @@ async fn reader(
     render(&ReaderTemplate {
         id,
         title: details.title,
-        page_count: details.page_count,
+        page_count: details.page_count.unwrap_or(1),
     })
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkBody {
-    page_count: u32,
+    kind: &'static str,
+    page_count: Option<u32>,
     page: u32,
+    spread: bool,
+    cover_alone: bool,
+    /// Pages wider than tall. Empty for a PDF, which only the browser can read.
+    wide: Vec<u32>,
 }
 
 async fn work(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
 ) -> Result<Json<WorkBody>, Failure> {
-    let details = blocking(library, move |library| Ok(library.store().details(&id)?))
-        .await?
-        .ok_or(NOT_FOUND)?;
+    let (details, wide) = blocking(library, move |library| {
+        let store = library.store();
+        Ok((store.details(&id)?, store.wide_pages(&id)?))
+    })
+    .await?;
+    let details = details.ok_or(NOT_FOUND)?;
     Ok(Json(WorkBody {
+        kind: if details.is_pdf { "pdf" } else { "images" },
         page_count: details.page_count,
         page: details.page,
+        spread: details.settings.spread,
+        cover_alone: details.settings.cover_alone,
+        wide,
     }))
+}
+
+async fn pdf(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let path = blocking(library, move |library| library.pdf_path(&id))
+        .await?
+        .ok_or(NOT_FOUND)?;
+    let mut response = ServeFile::new(path)
+        .try_call(request)
+        .await
+        .map_err(|_| INTERNAL)?
+        .map(axum::body::Body::new);
+    // `ServeFile` goes by the suffix, which says nothing here.
+    if response.status().is_success() {
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/pdf"),
+        );
+    }
+    Ok(response)
 }
 
 async fn page(
@@ -342,9 +382,12 @@ async fn thumb(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SaveBody {
-    page: u32,
+    page: Option<u32>,
+    page_count: Option<u32>,
+    spread: Option<bool>,
+    cover_alone: Option<bool>,
 }
 
 async fn save(
@@ -352,9 +395,18 @@ async fn save(
     Path(id): Path<String>,
     Json(body): Json<SaveBody>,
 ) -> Result<StatusCode, Failure> {
+    let change = Change {
+        page: body.page,
+        page_count: body.page_count,
+        spread: body.spread,
+        cover_alone: body.cover_alone,
+    };
+    if change == Change::default() {
+        return Err(Failure(StatusCode::BAD_REQUEST));
+    }
     let update = blocking(library, move |library| {
         let now = unix_seconds(SystemTime::now());
-        Ok(library.store().update(&id, body.page, now)?)
+        Ok(library.store().update(&id, &change, now)?)
     })
     .await?;
     match update {
@@ -369,10 +421,21 @@ async fn rescan(State(library): State<Arc<Library>>) -> Result<Redirect, Failure
     Ok(Redirect::to("/"))
 }
 
-async fn asset(Path(name): Path<String>) -> Result<Response, Failure> {
-    let (_, mime, body) = ASSETS
-        .into_iter()
-        .find(|(asset, _, _)| *asset == name)
-        .ok_or(NOT_FOUND)?;
-    Ok(([(header::CONTENT_TYPE, mime)], body).into_response())
+async fn own_asset(Path(name): Path<String>) -> Result<Response, Failure> {
+    assets::own(&name).map(serve).ok_or(NOT_FOUND)
+}
+
+async fn pdfjs_asset(Path(name): Path<String>) -> Result<Response, Failure> {
+    assets::pdfjs(&name).map(serve).ok_or(NOT_FOUND)
+}
+
+#[derive(Clone)]
+struct PdfWorker;
+
+fn serve(asset: Asset) -> Response {
+    let mut response = ([(header::CONTENT_TYPE, asset.mime)], asset.body).into_response();
+    if asset.is_pdf_worker {
+        response.extensions_mut().insert(PdfWorker);
+    }
+    response
 }

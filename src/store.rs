@@ -1,7 +1,7 @@
 use crate::media::ImageKind;
 use crate::reconcile::{Found, Known, reconcile};
-use crate::scan::{Fingerprint, Issue, IssueReason, Page, Previous, Scan, Work};
-use crate::thumb::Size;
+use crate::scan::{Content, Fingerprint, Issue, IssueReason, Page, Pdf, Previous, Scan, Work};
+use crate::thumb::{MAX_PIXELS, Size};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::path::Path;
 
@@ -46,10 +46,29 @@ const SCHEMA_V2: &str = "
     ALTER TABLE works ADD COLUMN cover_width INTEGER;
     ALTER TABLE works ADD COLUMN cover_height INTEGER;
 ";
-const SCHEMA_VERSION: i64 = 2;
+// Shapes of pages stay NULL until the next scan measures them.
+const SCHEMA_V3: &str = "
+    ALTER TABLE works DROP COLUMN cover_width;
+    ALTER TABLE works DROP COLUMN cover_height;
+    ALTER TABLE works ADD COLUMN file_size INTEGER;
+    ALTER TABLE works ADD COLUMN file_mtime_ns INTEGER;
+    ALTER TABLE works ADD COLUMN page_count INTEGER;
+    ALTER TABLE pages ADD COLUMN width INTEGER;
+    ALTER TABLE pages ADD COLUMN height INTEGER;
+    ALTER TABLE work_settings ADD COLUMN spread INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE work_settings ADD COLUMN cover_alone INTEGER NOT NULL DEFAULT 1;
+";
+const SCHEMA_VERSION: i64 = 3;
 const IMAGES: &str = "images";
+const PDF: &str = "pdf";
+/// A PDF is counted by the browser, so this only keeps nonsense out.
+const MAX_PDF_PAGES: u32 = 100_000;
+// `works.page_count` is only for PDF files.
+const PAGE_COUNT: &str = "
+    CASE kind WHEN 'pdf' THEN page_count
+    ELSE (SELECT COUNT(*) FROM pages WHERE work_id = id) END";
 const COVERS: &str = "
-    SELECT works.id, name, size, mtime_ns, mime, cover_width, cover_height
+    SELECT works.id, name, size, mtime_ns, mime, width, height
     FROM works JOIN pages ON work_id = works.id AND number = 1
     WHERE missing_since IS NULL";
 
@@ -83,7 +102,9 @@ pub struct Entry {
     pub id: String,
     pub path: Vec<u8>,
     pub title: String,
-    pub page_count: u32,
+    pub is_pdf: bool,
+    /// `None` for a PDF that nobody has read yet.
+    pub page_count: Option<u32>,
     pub progress: Option<Progress>,
     pub cover: Option<Size>,
 }
@@ -97,8 +118,25 @@ pub struct Progress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Details {
     pub title: String,
-    pub page_count: u32,
+    pub is_pdf: bool,
+    pub page_count: Option<u32>,
     pub page: u32,
+    pub settings: Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    pub spread: bool,
+    pub cover_alone: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Change {
+    pub page: Option<u32>,
+    /// Ignored except for a PDF, whose pages only the browser can count.
+    pub page_count: Option<u32>,
+    pub spread: Option<bool>,
+    pub cover_alone: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,8 +165,9 @@ impl Store {
         connection.pragma_update(None, "foreign_keys", true)?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let missing = match version {
-            0 => [SCHEMA_V1, SCHEMA_V2].concat(),
-            1 => SCHEMA_V2.to_owned(),
+            0 => [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3].concat(),
+            1 => [SCHEMA_V2, SCHEMA_V3].concat(),
+            2 => SCHEMA_V3.to_owned(),
             SCHEMA_VERSION => return Ok(Self { connection }),
             _ => return Err(Error::NewerSchema),
         };
@@ -140,7 +179,7 @@ impl Store {
 
     pub fn previous(&self) -> Result<Previous> {
         let mut statement = self.connection.prepare(
-            "SELECT works.path, name, size, mtime_ns, mime, number, cover_width, cover_height
+            "SELECT works.path, name, size, mtime_ns, mime, width, height
              FROM pages JOIN works ON works.id = work_id
              WHERE missing_since IS NULL",
         )?;
@@ -153,12 +192,14 @@ impl Store {
             };
             path.push(b'/');
             path.extend_from_slice(&page.name);
-            if row.get::<_, u32>(5)? == 1
-                && let Some(size) = size_from_row(row, 6)?
-            {
-                previous.covers.insert(path.clone(), size);
-            }
             previous.pages.insert(path, page);
+        }
+        for (row, known) in self.work_rows()? {
+            if let Some(pdf) = row.pdf
+                && !known.missing
+            {
+                previous.pdfs.insert(known.path, (pdf, known.fingerprint));
+            }
         }
         Ok(previous)
     }
@@ -207,27 +248,30 @@ impl Store {
                         || known.path != work.path
                         || known.fingerprint != work.fingerprint
                         || row.title != work.title
-                        || row.cover != work.cover
+                        || row.pdf.as_ref() != pdf_of(work)
                     {
+                        let pdf = pdf_of(work);
                         transaction.execute(
                             "UPDATE works
-                             SET path = ?2, title = ?3, fingerprint = ?4, cover_width = ?5,
-                                 cover_height = ?6, missing_since = NULL
+                             SET path = ?2, title = ?3, fingerprint = ?4, kind = ?5,
+                                 file_size = ?6, file_mtime_ns = ?7, missing_since = NULL,
+                                 page_count = CASE fingerprint WHEN ?4 THEN page_count END
                              WHERE id = ?1",
                             params![
                                 row.id,
                                 work.path,
                                 work.title,
                                 &work.fingerprint[..],
-                                work.cover.map(|cover| cover.width),
-                                work.cover.map(|cover| cover.height),
+                                kind_of(work),
+                                pdf.map(|pdf| pdf.size),
+                                pdf.map(|pdf| pdf.mtime_ns),
                             ],
                         )?;
                     }
-                    if pages(&transaction, &row.id)? != work.pages {
+                    if pages(&transaction, &row.id)? != pages_of(work) {
                         transaction
                             .execute("DELETE FROM pages WHERE work_id = ?1", params![row.id])?;
-                        insert_pages(&transaction, &row.id, &work.pages)?;
+                        insert_pages(&transaction, &row.id, pages_of(work))?;
                     }
                 }
             }
@@ -247,27 +291,29 @@ impl Store {
     }
 
     pub fn entries(&self) -> Result<Vec<Entry>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, path, title,
-                    (SELECT COUNT(*) FROM pages WHERE work_id = id),
-                    page, updated_at, cover_width, cover_height
-             FROM works LEFT JOIN progress ON progress.work_id = id
-             WHERE missing_since IS NULL",
-        )?;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT works.id, path, title, kind, {PAGE_COUNT}, page, updated_at,
+                    cover.width, cover.height
+             FROM works
+             LEFT JOIN progress ON progress.work_id = works.id
+             LEFT JOIN pages AS cover ON cover.work_id = works.id AND cover.number = 1
+             WHERE missing_since IS NULL"
+        ))?;
         let rows = statement.query_map([], |row| {
-            let page_count: u32 = row.get(3)?;
-            let page: Option<u32> = row.get(4)?;
-            let updated_at: Option<i64> = row.get(5)?;
+            let page_count: Option<u32> = row.get(4)?;
+            let page: Option<u32> = row.get(5)?;
+            let updated_at: Option<i64> = row.get(6)?;
             Ok(Entry {
                 id: row.get(0)?,
                 path: row.get(1)?,
                 title: row.get(2)?,
+                is_pdf: row.get::<_, String>(3)? == PDF,
                 page_count,
                 progress: page.zip(updated_at).map(|(page, updated_at)| Progress {
-                    page: page.min(page_count),
+                    page: page.min(page_count.unwrap_or(page)),
                     updated_at,
                 }),
-                cover: size_from_row(row, 6)?,
+                cover: size_from_row(row, 7)?.filter(can_be_shrunk),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -277,20 +323,57 @@ impl Store {
         Ok(self
             .connection
             .query_row(
-                "SELECT title,
-                        (SELECT COUNT(*) FROM pages WHERE work_id = id),
-                        (SELECT page FROM progress WHERE work_id = id)
-                 FROM works WHERE id = ?1 AND missing_since IS NULL",
+                &format!(
+                    "SELECT title, kind, {PAGE_COUNT},
+                            (SELECT page FROM progress WHERE work_id = id),
+                            spread, cover_alone
+                     FROM works LEFT JOIN work_settings ON work_id = id
+                     WHERE id = ?1 AND missing_since IS NULL"
+                ),
                 params![id],
                 |row| {
-                    let page_count: u32 = row.get(1)?;
-                    let page: Option<u32> = row.get(2)?;
+                    let page_count: Option<u32> = row.get(2)?;
+                    let page = row.get::<_, Option<u32>>(3)?.unwrap_or(1);
                     Ok(Details {
                         title: row.get(0)?,
+                        is_pdf: row.get::<_, String>(1)? == PDF,
                         page_count,
-                        page: page.unwrap_or(1).min(page_count),
+                        page: page.min(page_count.unwrap_or(page)),
+                        settings: Settings {
+                            spread: row.get::<_, Option<bool>>(4)?.unwrap_or(true),
+                            cover_alone: row.get::<_, Option<bool>>(5)?.unwrap_or(true),
+                        },
                     })
                 },
+            )
+            .optional()?)
+    }
+
+    /// Numbers of the pages that are wider than they are tall.
+    pub fn wide_pages(&self, id: &str) -> Result<Vec<u32>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT number, width, height FROM pages WHERE work_id = ?1 ORDER BY number",
+        )?;
+        let rows =
+            statement.query_map(params![id], |row| Ok((row.get(0)?, size_from_row(row, 1)?)))?;
+        let mut wide = Vec::new();
+        for row in rows {
+            let (number, size) = row?;
+            if size.is_some_and(Size::is_wide) {
+                wide.push(number);
+            }
+        }
+        Ok(wide)
+    }
+
+    /// The path of a PDF relative to the library.
+    pub fn pdf(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT path FROM works WHERE id = ?1 AND kind = ?2 AND missing_since IS NULL",
+                params![id, PDF],
+                |row| row.get(0),
             )
             .optional()?)
     }
@@ -320,10 +403,13 @@ impl Store {
         let cover = self
             .connection
             .query_row(&format!("{COVERS} AND works.id = ?1"), params![id], |row| {
-                Ok(page_from_row(row, 1)?.zip(size_from_row(row, 5)?))
+                page_from_row(row, 1)
             })
             .optional()?;
-        Ok(cover.flatten())
+        Ok(cover.flatten().and_then(|page: Page| {
+            let size = page.shape.filter(can_be_shrunk)?;
+            Some((page, size))
+        }))
     }
 
     /// The IDs and first pages of the works on the shelf.
@@ -336,20 +422,51 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn update(&mut self, id: &str, page: u32, now: i64) -> Result<Update> {
+    pub fn update(&mut self, id: &str, change: &Change, now: i64) -> Result<Update> {
         let Some(details) = self.details(id)? else {
             return Ok(Update::UnknownWork);
         };
-        if page == 0 || page > details.page_count {
+        let page_count = if details.is_pdf {
+            change.page_count.or(details.page_count)
+        } else {
+            details.page_count
+        };
+        let last = page_count.unwrap_or(MAX_PDF_PAGES);
+        if last > MAX_PDF_PAGES.max(details.page_count.unwrap_or(0))
+            || change.page.is_some_and(|page| page == 0 || page > last)
+        {
             return Ok(Update::PageOutOfRange);
         }
-        self.connection.execute(
-            "INSERT INTO progress (work_id, page, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (work_id) DO UPDATE
-             SET page = excluded.page, updated_at = excluded.updated_at
-             WHERE page <> excluded.page",
-            params![id, page, now],
-        )?;
+        let transaction = self.connection.transaction()?;
+        if details.is_pdf && page_count != details.page_count {
+            transaction.execute(
+                "UPDATE works SET page_count = ?2 WHERE id = ?1",
+                params![id, page_count],
+            )?;
+        }
+        if let Some(page) = change.page {
+            transaction.execute(
+                "INSERT INTO progress (work_id, page, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (work_id) DO UPDATE
+                 SET page = excluded.page, updated_at = excluded.updated_at
+                 WHERE page <> excluded.page",
+                params![id, page, now],
+            )?;
+        }
+        let settings = Settings {
+            spread: change.spread.unwrap_or(details.settings.spread),
+            cover_alone: change.cover_alone.unwrap_or(details.settings.cover_alone),
+        };
+        if settings != details.settings {
+            transaction.execute(
+                "INSERT INTO work_settings (work_id, direction, spread, cover_alone)
+                 VALUES (?1, 'rtl', ?2, ?3)
+                 ON CONFLICT (work_id) DO UPDATE
+                 SET spread = excluded.spread, cover_alone = excluded.cover_alone",
+                params![id, settings.spread, settings.cover_alone],
+            )?;
+        }
+        transaction.commit()?;
         Ok(Update::Saved)
     }
 
@@ -360,7 +477,7 @@ impl Store {
     fn work_rows(&self) -> Result<Vec<(Row, Known)>> {
         let mut statement = self.connection.prepare(
             "SELECT id, path, fingerprint, title, missing_since IS NOT NULL,
-                    cover_width, cover_height
+                    file_size, file_mtime_ns
              FROM works ORDER BY missing_since IS NOT NULL, missing_since DESC, path",
         )?;
         let rows = statement.query_map([], |row| {
@@ -368,7 +485,10 @@ impl Store {
                 Row {
                     id: row.get(0)?,
                     title: row.get(3)?,
-                    cover: size_from_row(row, 5)?,
+                    pdf: row
+                        .get::<_, Option<i64>>(5)?
+                        .zip(row.get::<_, Option<i64>>(6)?)
+                        .map(|(size, mtime_ns)| Pdf { size, mtime_ns }),
                 },
                 Known {
                     path: row.get(1)?,
@@ -384,7 +504,32 @@ impl Store {
 struct Row {
     id: String,
     title: String,
-    cover: Option<Size>,
+    pdf: Option<Pdf>,
+}
+
+fn kind_of(work: &Work) -> &'static str {
+    match work.content {
+        Content::Images(_) => IMAGES,
+        Content::Pdf(_) => PDF,
+    }
+}
+
+fn pages_of(work: &Work) -> &[Page] {
+    match &work.content {
+        Content::Images(pages) => pages,
+        Content::Pdf(_) => &[],
+    }
+}
+
+fn pdf_of(work: &Work) -> Option<&Pdf> {
+    match &work.content {
+        Content::Images(_) => None,
+        Content::Pdf(pdf) => Some(pdf),
+    }
+}
+
+fn can_be_shrunk(size: &Size) -> bool {
+    size.pixels() <= MAX_PIXELS
 }
 
 /// The scan could not tell what became of this path, so it must stay as it is.
@@ -397,27 +542,29 @@ fn undecided(scan: &Scan, path: &[u8]) -> bool {
 }
 
 fn insert_work(transaction: &Transaction, work: &Work, now: i64) -> Result<()> {
+    let pdf = pdf_of(work);
     let id: String = transaction.query_row(
-        "INSERT INTO works (id, kind, path, title, fingerprint, added_at, cover_width, cover_height)
+        "INSERT INTO works
+             (id, kind, path, title, fingerprint, added_at, file_size, file_mtime_ns)
          VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
         params![
-            IMAGES,
+            kind_of(work),
             work.path,
             work.title,
             &work.fingerprint[..],
             now,
-            work.cover.map(|cover| cover.width),
-            work.cover.map(|cover| cover.height),
+            pdf.map(|pdf| pdf.size),
+            pdf.map(|pdf| pdf.mtime_ns),
         ],
         |row| row.get(0),
     )?;
-    insert_pages(transaction, &id, &work.pages)
+    insert_pages(transaction, &id, pages_of(work))
 }
 
 fn insert_pages(transaction: &Transaction, id: &str, pages: &[Page]) -> Result<()> {
     let mut statement = transaction.prepare_cached(
-        "INSERT INTO pages (work_id, number, name, size, mtime_ns, mime)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO pages (work_id, number, name, size, mtime_ns, mime, width, height)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for (number, page) in (1_i64..).zip(pages) {
         statement.execute(params![
@@ -426,7 +573,9 @@ fn insert_pages(transaction: &Transaction, id: &str, pages: &[Page]) -> Result<(
             page.name,
             page.size,
             page.mtime_ns,
-            page.kind.mime()
+            page.kind.mime(),
+            page.shape.map(|shape| shape.width),
+            page.shape.map(|shape| shape.height),
         ])?;
     }
     Ok(())
@@ -434,7 +583,8 @@ fn insert_pages(transaction: &Transaction, id: &str, pages: &[Page]) -> Result<(
 
 fn pages(connection: &Connection, id: &str) -> Result<Vec<Page>> {
     let mut statement = connection.prepare_cached(
-        "SELECT name, size, mtime_ns, mime FROM pages WHERE work_id = ?1 ORDER BY number",
+        "SELECT name, size, mtime_ns, mime, width, height
+         FROM pages WHERE work_id = ?1 ORDER BY number",
     )?;
     let mut rows = statement.query(params![id])?;
     let mut pages = Vec::new();
@@ -453,6 +603,7 @@ fn page_from_row(row: &rusqlite::Row, first: usize) -> rusqlite::Result<Option<P
         size: row.get(first + 1)?,
         mtime_ns: row.get(first + 2)?,
         kind,
+        shape: size_from_row(row, first + 4)?,
     }))
 }
 
@@ -492,15 +643,34 @@ mod tests {
             path: path.into(),
             title: path.rsplit('/').next().unwrap().to_owned(),
             fingerprint: [content; 32],
-            pages: (1..=3)
-                .map(|number| Page {
-                    name: format!("{number}.png").into(),
-                    size: content.into(),
-                    mtime_ns: 1,
-                    kind: ImageKind::Png,
-                })
-                .collect(),
-            cover: None,
+            content: Content::Images(
+                (1..=3)
+                    .map(|number| Page {
+                        name: format!("{number}.png").into(),
+                        size: content.into(),
+                        mtime_ns: 1,
+                        kind: ImageKind::Png,
+                        shape: Some(COVER),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn pdf(path: &str, content: u8) -> Work {
+        Work {
+            content: Content::Pdf(Pdf {
+                size: content.into(),
+                mtime_ns: 1,
+            }),
+            ..work(path, content)
+        }
+    }
+
+    fn to_page(page: u32) -> Change {
+        Change {
+            page: Some(page),
+            ..Change::default()
         }
     }
 
@@ -531,7 +701,7 @@ mod tests {
         let (_data, mut store) = open();
         store.apply_scan(&scan(vec![work("old", 1)]), 1).unwrap();
         let id = id_at(&store, "old").unwrap();
-        store.update(&id, 2, 2).unwrap();
+        store.update(&id, &to_page(2), 2).unwrap();
 
         store
             .apply_scan(&scan(vec![work("moved/new", 1)]), 3)
@@ -568,7 +738,7 @@ mod tests {
         let (_data, mut store) = open();
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
-        store.update(&id, 3, 2).unwrap();
+        store.update(&id, &to_page(3), 2).unwrap();
 
         store.apply_scan(&scan(vec![]), 3).unwrap();
         assert!(store.entries().unwrap().is_empty());
@@ -615,10 +785,10 @@ mod tests {
         let (_data, mut store) = open();
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
-        store.update(&id, 3, 2).unwrap();
+        store.update(&id, &to_page(3), 2).unwrap();
 
         let mut shorter = work("a", 2);
-        shorter.pages.truncate(2);
+        shorter.content = Content::Images(pages_of(&shorter)[..2].to_vec());
         store.apply_scan(&scan(vec![shorter]), 3).unwrap();
 
         assert_eq!(store.details(&id).unwrap().unwrap().page, 2);
@@ -630,9 +800,15 @@ mod tests {
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
 
-        assert_eq!(store.update("none", 1, 2).unwrap(), Update::UnknownWork);
+        assert_eq!(
+            store.update("none", &to_page(1), 2).unwrap(),
+            Update::UnknownWork
+        );
         for page in [0, 4] {
-            assert_eq!(store.update(&id, page, 2).unwrap(), Update::PageOutOfRange);
+            assert_eq!(
+                store.update(&id, &to_page(page), 2).unwrap(),
+                Update::PageOutOfRange
+            );
         }
         assert_eq!(store.entries().unwrap()[0].progress, None);
     }
@@ -642,7 +818,7 @@ mod tests {
         let (data, mut store) = open();
         store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
         let id = id_at(&store, "a").unwrap();
-        store.update(&id, 2, 2).unwrap();
+        store.update(&id, &to_page(2), 2).unwrap();
         drop(store);
 
         let store = Store::open(&data.path().join("shelf.db")).unwrap();
@@ -651,54 +827,155 @@ mod tests {
     }
 
     #[test]
-    fn a_database_from_the_first_version_keeps_its_positions() {
-        let data = tempfile::TempDir::new().unwrap();
-        let path = data.path().join("shelf.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(&format!(
-            "{SCHEMA_V1} PRAGMA user_version = 1;
-             INSERT INTO works (id, kind, path, title, fingerprint, added_at)
-             VALUES ('one', 'images', CAST('a' AS BLOB), 'a', x'{}', 1);
-             INSERT INTO pages VALUES
-                 ('one', 1, CAST('1.png' AS BLOB), 1, 1, 'image/png'),
-                 ('one', 2, CAST('2.png' AS BLOB), 1, 1, 'image/png'),
-                 ('one', 3, CAST('3.png' AS BLOB), 1, 1, 'image/png');
-             INSERT INTO progress VALUES ('one', 2, 5);
-             INSERT INTO work_settings VALUES ('one', 'ltr');",
-            "01".repeat(32)
-        ))
-        .unwrap();
-        drop(old);
+    fn databases_from_earlier_versions_keep_positions_and_get_measured() {
+        for (version, schema) in [
+            (1, SCHEMA_V1.to_owned()),
+            (2, [SCHEMA_V1, SCHEMA_V2].concat()),
+        ] {
+            let data = tempfile::TempDir::new().unwrap();
+            let path = data.path().join("shelf.db");
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(&format!(
+                "{schema} PRAGMA user_version = {version};
+                 INSERT INTO works (id, kind, path, title, fingerprint, added_at)
+                 VALUES ('one', 'images', CAST('a' AS BLOB), 'a', x'{}', 1);
+                 INSERT INTO pages VALUES
+                     ('one', 1, CAST('1.png' AS BLOB), 1, 1, 'image/png'),
+                     ('one', 2, CAST('2.png' AS BLOB), 1, 1, 'image/png'),
+                     ('one', 3, CAST('3.png' AS BLOB), 1, 1, 'image/png');
+                 INSERT INTO progress VALUES ('one', 2, 5);
+                 INSERT INTO work_settings VALUES ('one', 'ltr');",
+                "01".repeat(32)
+            ))
+            .unwrap();
+            drop(old);
 
-        let mut store = Store::open(&path).unwrap();
-        assert_eq!(store.details("one").unwrap().unwrap().page, 2);
-        assert_eq!(store.cover("one").unwrap(), None);
+            let mut store = Store::open(&path).unwrap();
+            let details = store.details("one").unwrap().unwrap();
+            assert_eq!(details.page, 2);
+            assert!(details.settings.spread && details.settings.cover_alone);
+            assert_eq!(store.cover("one").unwrap(), None);
 
-        let mut measured = work("a", 1);
-        measured.cover = Some(COVER);
-        assert!(store.apply_scan(&scan(vec![measured]), 6).unwrap());
-        let entry = &store.entries().unwrap()[0];
-        assert_eq!((entry.id.as_str(), entry.cover), ("one", Some(COVER)));
-        assert_eq!(entry.progress.unwrap().page, 2);
+            assert!(store.apply_scan(&scan(vec![work("a", 1)]), 6).unwrap());
+            let entry = &store.entries().unwrap()[0];
+            assert_eq!((entry.id.as_str(), entry.cover), ("one", Some(COVER)));
+            assert_eq!(entry.progress.unwrap().page, 2);
+        }
     }
 
     #[test]
-    fn the_size_of_the_cover_is_saved_and_offered_to_the_next_scan() {
+    fn shapes_are_saved_and_offered_to_the_next_scan() {
         let (_data, mut store) = open();
-        let mut measured = work("dir/a", 1);
-        measured.cover = Some(COVER);
-        let scan = scan(vec![measured]);
+        let mut mixed = work("dir/a", 1);
+        let mut pages = pages_of(&mixed).to_vec();
+        pages[1].shape = Some(Size {
+            width: 50,
+            height: 40,
+        });
+        pages[2].shape = None;
+        mixed.content = Content::Images(pages.clone());
+        let scan = scan(vec![mixed, pdf("b.pdf", 7)]);
         store.apply_scan(&scan, 1).unwrap();
 
         let previous = store.previous().unwrap();
         assert_eq!(previous.pages.len(), 3);
-        assert_eq!(previous.covers.len(), 1);
-        assert_eq!(previous.covers[&b"dir/a/1.png"[..]], COVER);
+        assert_eq!(previous.pages[&b"dir/a/2.png"[..]], pages[1]);
+        assert_eq!(previous.pdfs.len(), 1);
+        assert_eq!(previous.pdfs[&b"b.pdf"[..]].1, [7; 32]);
         let id = id_at(&store, "dir/a").unwrap();
-        let page = scan.works[0].pages[0].clone();
-        assert_eq!(store.cover(&id).unwrap(), Some((page.clone(), COVER)));
-        assert_eq!(store.covers().unwrap(), [(id, page)]);
+        assert_eq!(store.wide_pages(&id).unwrap(), [2]);
+        assert_eq!(store.cover(&id).unwrap(), Some((pages[0].clone(), COVER)));
+        assert_eq!(store.covers().unwrap(), [(id, pages[0].clone())]);
         assert!(!store.apply_scan(&scan, 2).unwrap());
+    }
+
+    #[test]
+    fn a_cover_too_large_to_shrink_is_not_offered() {
+        let (_data, mut store) = open();
+        let mut huge = work("a", 1);
+        let mut pages = pages_of(&huge).to_vec();
+        pages[0].shape = Some(Size {
+            width: 10_000,
+            height: 10_000,
+        });
+        huge.content = Content::Images(pages);
+        store.apply_scan(&scan(vec![huge]), 1).unwrap();
+
+        assert_eq!(store.entries().unwrap()[0].cover, None);
+        assert_eq!(store.cover(&id_at(&store, "a").unwrap()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_pdf_is_counted_by_the_browser_until_its_content_changes() {
+        let (_data, mut store) = open();
+        store
+            .apply_scan(&scan(vec![pdf("a.pdf", 1), work("b", 2)]), 1)
+            .unwrap();
+        let id = id_at(&store, "a.pdf").unwrap();
+        assert_eq!(store.details(&id).unwrap().unwrap().page_count, None);
+        assert_eq!(store.pdf(&id).unwrap(), Some(b"a.pdf".to_vec()));
+        assert_eq!(store.page(&id, 1).unwrap(), None);
+
+        let change = Change {
+            page: Some(5),
+            page_count: Some(9),
+            ..Change::default()
+        };
+        assert_eq!(store.update(&id, &change, 2).unwrap(), Update::Saved);
+        assert_eq!(
+            store.update(&id, &to_page(10), 2).unwrap(),
+            Update::PageOutOfRange
+        );
+        let images = id_at(&store, "b").unwrap();
+        assert_eq!(
+            store.update(&images, &change, 2).unwrap(),
+            Update::PageOutOfRange
+        );
+        assert_eq!(store.pdf(&images).unwrap(), None);
+
+        store
+            .apply_scan(&scan(vec![pdf("moved/new.pdf", 1)]), 3)
+            .unwrap();
+        let details = store.details(&id).unwrap().unwrap();
+        assert_eq!((details.page, details.page_count), (5, Some(9)));
+
+        store
+            .apply_scan(&scan(vec![pdf("moved/new.pdf", 4)]), 4)
+            .unwrap();
+        let details = store.details(&id).unwrap().unwrap();
+        assert_eq!((details.page, details.page_count), (5, None));
+    }
+
+    #[test]
+    fn settings_belong_to_one_work_and_do_not_touch_the_position() {
+        let (_data, mut store) = open();
+        store
+            .apply_scan(&scan(vec![work("a", 1), work("b", 2)]), 1)
+            .unwrap();
+        let (a, b) = (id_at(&store, "a").unwrap(), id_at(&store, "b").unwrap());
+        for change in [
+            Change {
+                spread: Some(false),
+                ..Change::default()
+            },
+            Change {
+                cover_alone: Some(false),
+                ..Change::default()
+            },
+        ] {
+            store.update(&a, &change, 2).unwrap();
+        }
+
+        let settings = store.details(&a).unwrap().unwrap().settings;
+        assert!(!settings.spread && !settings.cover_alone);
+        assert!(store.details(&b).unwrap().unwrap().settings.spread);
+        assert!(
+            store
+                .entries()
+                .unwrap()
+                .iter()
+                .all(|e| e.progress.is_none())
+        );
     }
 
     #[test]

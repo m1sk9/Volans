@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,6 +21,20 @@ pub struct Page {
     pub size: i64,
     pub mtime_ns: i64,
     pub kind: ImageKind,
+    /// `None` when the header could not be read.
+    pub shape: Option<Size>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pdf {
+    pub size: i64,
+    pub mtime_ns: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    Images(Vec<Page>),
+    Pdf(Pdf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,9 +43,7 @@ pub struct Work {
     pub path: Vec<u8>,
     pub title: String,
     pub fingerprint: Fingerprint,
-    pub pages: Vec<Page>,
-    /// Of the first page. `None` when no thumbnail can be made from it.
-    pub cover: Option<Size>,
+    pub content: Content,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,18 +92,17 @@ pub struct Issue {
 pub struct Scan {
     pub works: Vec<Work>,
     pub issues: Vec<Issue>,
-    /// Folders skipped because they may still be being copied.
+    /// Folders and PDF files skipped because they may still be being copied.
     pub deferred: Vec<Vec<u8>>,
-    /// Folders whose contents could not be listed.
+    /// Folders and PDF files that could not be read.
     pub unreadable: Vec<Vec<u8>>,
-    pub pdf_count: usize,
 }
 
-/// What the previous scan found, keyed by the path of the page relative to the root.
+/// What the previous scan found, keyed by the path of the file relative to the root.
 #[derive(Debug, Default)]
 pub struct Previous {
     pub pages: HashMap<Vec<u8>, Page>,
-    pub covers: HashMap<Vec<u8>, Size>,
+    pub pdfs: HashMap<Vec<u8>, (Pdf, Fingerprint)>,
 }
 
 pub fn scan(root: &Path, previous: &Previous, now: SystemTime) -> io::Result<Scan> {
@@ -119,11 +130,7 @@ struct Scanner<'a> {
 
 impl Scanner<'_> {
     fn visit(&mut self, root: &Path, relative: &Path, depth: usize, entries: Entries) {
-        if depth == 0 {
-            self.reject_loose_images(root, &entries.files);
-        } else {
-            self.read_folder(root, relative, &entries.files);
-        }
+        self.read_files(root, relative, &entries.files);
         for name in entries.folders {
             let child = relative.join(name);
             if depth == MAX_DEPTH {
@@ -140,45 +147,57 @@ impl Scanner<'_> {
         }
     }
 
-    fn reject_loose_images(&mut self, root: &Path, files: &[PathBuf]) {
-        for name in files {
-            match File::open(root.join(name)).and_then(media::detect_reader) {
-                Ok(FileKind::Image(_)) => self.issue(name, IssueReason::OutsideFolder),
-                Ok(FileKind::Pdf) => self.result.pdf_count += 1,
-                _ => {}
-            }
-        }
-    }
-
-    fn read_folder(&mut self, root: &Path, relative: &Path, files: &[PathBuf]) {
-        if files.is_empty() {
+    fn read_files(&mut self, root: &Path, folder: &Path, names: &[PathBuf]) {
+        if names.is_empty() {
             return;
         }
-        let mut metadata = Vec::with_capacity(files.len());
-        for name in files {
-            metadata.push(fs::symlink_metadata(root.join(relative).join(name)));
-        }
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let path = folder.join(name);
+                let metadata = fs::symlink_metadata(root.join(&path));
+                (path, metadata)
+            })
+            .collect();
         // The folder's own mtime catches copies that keep the original file
         // times (`cp -p`, rsync -a), which the files alone would not reveal.
-        let folder = fs::symlink_metadata(root.join(relative));
-        if metadata
-            .iter()
-            .chain([&folder])
-            .flatten()
-            .any(|metadata| self.recently_modified(metadata))
-        {
-            self.result.deferred.push(bytes(relative));
-            return;
+        let folder_changed = fs::symlink_metadata(root.join(folder))
+            .is_ok_and(|metadata| self.recently_modified(&metadata));
+        let is_root = folder == Path::new("");
+        let deferred = !is_root
+            && (folder_changed
+                || files
+                    .iter()
+                    .flat_map(|(_, metadata)| metadata)
+                    .any(|metadata| self.recently_modified(metadata)));
+        if deferred {
+            self.result.deferred.push(bytes(folder));
         }
 
         let mut pages = Vec::new();
-        for (name, metadata) in files.iter().zip(metadata) {
-            let path = relative.join(name);
-            match metadata.and_then(|metadata| self.read_file(root, &path, name, &metadata)) {
+        for (path, metadata) in &files {
+            let outcome = metadata
+                .as_ref()
+                .map_err(|_| ())
+                .and_then(|metadata| self.read_file(root, path, metadata).map_err(|_| ()));
+            match outcome {
+                Ok(Outcome::Pdf(pdf)) => {
+                    let changing = metadata
+                        .as_ref()
+                        .is_ok_and(|metadata| self.recently_modified(metadata));
+                    self.read_pdf(root, path, pdf, folder_changed || changing);
+                }
+                Err(()) if self.previous.pdfs.contains_key(path.as_os_str().as_bytes()) => {
+                    self.issue(path, IssueReason::Unreadable);
+                    self.result.unreadable.push(bytes(path));
+                }
+                _ if deferred => {}
+                Ok(Outcome::Page(_)) if is_root => self.issue(path, IssueReason::OutsideFolder),
                 Ok(Outcome::Page(page)) => pages.push(page),
-                Ok(Outcome::Pdf) => self.result.pdf_count += 1,
-                Ok(Outcome::Rejected(reason)) => self.issue(&path, reason),
-                Err(_) => self.issue(&path, IssueReason::Unreadable),
+                // Whatever else lies next to the works is none of our business.
+                _ if is_root => {}
+                Ok(Outcome::Rejected(reason)) => self.issue(path, reason),
+                Err(()) => self.issue(path, IssueReason::Unreadable),
             }
         }
         if pages.is_empty() {
@@ -186,58 +205,88 @@ impl Scanner<'_> {
         }
         pages.sort_by_cached_key(|page| NaturalKey::new(&page.name));
         self.result.works.push(Work {
-            path: bytes(relative),
-            title: natural::display_name(relative.file_name().unwrap_or_default().as_bytes()),
+            path: bytes(folder),
+            title: natural::display_name(folder.file_name().unwrap_or_default().as_bytes()),
             fingerprint: fingerprint(&pages),
-            cover: self.cover(root, relative, &pages[0]),
-            pages,
+            content: Content::Images(pages),
         });
     }
 
-    fn read_file(
-        &self,
-        root: &Path,
-        path: &Path,
-        name: &Path,
-        metadata: &Metadata,
-    ) -> io::Result<Outcome> {
+    /// `changing`: the file may still be being copied.
+    fn read_pdf(&mut self, root: &Path, path: &Path, pdf: Pdf, changing: bool) {
+        let known = self.previous.pdfs.get(path.as_os_str().as_bytes());
+        let fingerprint = match known {
+            Some((known, fingerprint)) if *known == pdf => Ok(*fingerprint),
+            // A known file under a new name is complete, and waiting would make
+            // a renamed work disappear for a while.
+            _ if changing && !self.previous.pdfs.values().any(|(known, _)| *known == pdf) => {
+                self.result.deferred.push(bytes(path));
+                return;
+            }
+            _ => pdf_fingerprint(&root.join(path)),
+        };
+        match fingerprint {
+            Ok(fingerprint) => self.result.works.push(Work {
+                path: bytes(path),
+                title: natural::display_name(without_pdf_suffix(
+                    path.file_name().unwrap_or_default().as_bytes(),
+                )),
+                fingerprint,
+                content: Content::Pdf(pdf),
+            }),
+            Err(_) => {
+                self.issue(path, IssueReason::Unreadable);
+                self.result.unreadable.push(bytes(path));
+            }
+        }
+    }
+
+    fn read_file(&self, root: &Path, path: &Path, metadata: &Metadata) -> io::Result<Outcome> {
         if metadata.len() == 0 {
             return Ok(Outcome::Rejected(IssueReason::Empty));
         }
         let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
         let mtime_ns = mtime_ns(metadata);
-        if let Some(page) = self.previous.pages.get(path.as_os_str().as_bytes())
-            && page.size == size
-            && page.mtime_ns == mtime_ns
+        let key = path.as_os_str().as_bytes();
+        let known = self
+            .previous
+            .pages
+            .get(key)
+            .filter(|page| page.size == size && page.mtime_ns == mtime_ns);
+        if let Some(page) = known
+            && page.shape.is_some()
         {
             return Ok(Outcome::Page(page.clone()));
         }
-        Ok(
-            match File::open(root.join(path)).and_then(media::detect_reader)? {
-                FileKind::Pdf => Outcome::Pdf,
-                FileKind::Unknown => Outcome::Rejected(IssueReason::UnsupportedFormat),
-                FileKind::Image(_) if metadata.len() > media::MAX_IMAGE_BYTES => {
-                    Outcome::Rejected(IssueReason::TooLarge)
-                }
-                FileKind::Image(kind) => Outcome::Page(Page {
-                    name: bytes(name),
+        let pdf = Pdf { size, mtime_ns };
+        if let Some((known, _)) = self.previous.pdfs.get(key)
+            && *known == pdf
+        {
+            return Ok(Outcome::Pdf(pdf));
+        }
+        let mut file = match (File::open(root.join(path)), known) {
+            (Ok(file), _) => file,
+            // Known since before shapes were recorded; it may be readable again later.
+            (Err(_), Some(page)) => return Ok(Outcome::Page(page.clone())),
+            (Err(error), None) => return Err(error),
+        };
+        Ok(match media::detect_reader(&mut file)? {
+            FileKind::Pdf => Outcome::Pdf(pdf),
+            FileKind::Unknown => Outcome::Rejected(IssueReason::UnsupportedFormat),
+            FileKind::Image(_) if metadata.len() > media::MAX_IMAGE_BYTES => {
+                Outcome::Rejected(IssueReason::TooLarge)
+            }
+            FileKind::Image(kind) => {
+                file.rewind()?;
+                Outcome::Page(Page {
+                    name: bytes(Path::new(path.file_name().unwrap_or_default())),
                     size,
                     mtime_ns,
                     kind,
-                }),
-            },
-        )
-    }
-
-    fn cover(&self, root: &Path, folder: &Path, page: &Page) -> Option<Size> {
-        let path = folder.join(OsStr::from_bytes(&page.name));
-        let key = path.as_os_str().as_bytes();
-        if let Some(&size) = self.previous.covers.get(key)
-            && self.previous.pages.get(key) == Some(page)
-        {
-            return Some(size);
-        }
-        thumb::measure(page.kind, File::open(root.join(path)).ok()?)
+                    shape: thumb::measure(kind, file),
+                })
+            }
+        })
     }
 
     fn recently_modified(&self, metadata: &Metadata) -> bool {
@@ -259,7 +308,7 @@ impl Scanner<'_> {
 
 enum Outcome {
     Page(Page),
-    Pdf,
+    Pdf(Pdf),
     Rejected(IssueReason),
 }
 
@@ -299,6 +348,30 @@ fn fingerprint(pages: &[Page]) -> Fingerprint {
         hasher.update(page.size.to_le_bytes());
     }
     hasher.finalize().into()
+}
+
+const PDF_SAMPLE: u64 = 64 * 1024;
+
+/// Not the whole file: a large one would be read again after every rename.
+fn pdf_fingerprint(path: &Path) -> io::Result<Fingerprint> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut hasher = Sha256::new();
+    hasher.update(size.to_le_bytes());
+    for start in [0, size.saturating_sub(PDF_SAMPLE)] {
+        let mut sample = Vec::new();
+        file.seek(SeekFrom::Start(start))?;
+        file.by_ref().take(PDF_SAMPLE).read_to_end(&mut sample)?;
+        hasher.update(&sample);
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn without_pdf_suffix(name: &[u8]) -> &[u8] {
+    match name.split_last_chunk::<4>() {
+        Some((stem, suffix)) if !stem.is_empty() && suffix.eq_ignore_ascii_case(b".pdf") => stem,
+        _ => name,
+    }
 }
 
 fn mtime_ns(metadata: &Metadata) -> i64 {
@@ -346,6 +419,13 @@ mod tests {
         paths
     }
 
+    fn pages(work: &Work) -> &[Page] {
+        match &work.content {
+            Content::Images(pages) => pages,
+            Content::Pdf(_) => &[],
+        }
+    }
+
     fn issues(scan: &Scan) -> Vec<(String, IssueReason)> {
         scan.issues
             .iter()
@@ -366,7 +446,7 @@ mod tests {
             paths(&scan),
             ["author/book", "author/series", "author/series/volume"]
         );
-        assert!(scan.works.iter().all(|work| work.pages.len() == 1));
+        assert!(scan.works.iter().all(|work| pages(work).len() == 1));
         assert!(scan.issues.is_empty());
     }
 
@@ -379,7 +459,7 @@ mod tests {
 
         let scan = scan_settled(&root);
 
-        let names: Vec<_> = scan.works[0].pages.iter().map(|p| &p.name[..]).collect();
+        let names: Vec<_> = pages(&scan.works[0]).iter().map(|p| &p.name[..]).collect();
         assert_eq!(names, [&b"1.png"[..], b"2.png", b"10.png"]);
     }
 
@@ -401,7 +481,7 @@ mod tests {
         let scan = scan_settled(&root);
 
         assert_eq!(paths(&scan), ["book"]);
-        assert_eq!(scan.works[0].pages.len(), 1);
+        assert_eq!(pages(&scan.works[0]).len(), 1);
         assert!(scan.issues.is_empty());
     }
 
@@ -417,7 +497,7 @@ mod tests {
         let scan = scan_settled(&root);
 
         assert_eq!(paths(&scan), ["book"]);
-        assert_eq!(scan.works[0].pages.len(), 1);
+        assert_eq!(pages(&scan.works[0]).len(), 1);
     }
 
     #[test]
@@ -436,7 +516,7 @@ mod tests {
 
         let scan = scan_settled(&root);
 
-        assert_eq!(scan.works[0].pages.len(), 1);
+        assert_eq!(pages(&scan.works[0]).len(), 1);
         assert_eq!(
             issues(&scan),
             [
@@ -483,15 +563,100 @@ mod tests {
     }
 
     #[test]
-    fn pdf_files_are_only_counted() {
+    fn each_pdf_file_is_one_work_named_without_its_suffix() {
         let root = TempDir::new().unwrap();
-        write(&root, "one.pdf", b"%PDF-1.7");
-        write(&root, "folder/two.pdf", b"%PDF-1.7");
+        write(&root, "one.pdf", b"%PDF-1.7 one");
+        write(&root, "folder/two.PDF", b"%PDF-1.7 two");
+        write(&root, "folder/no suffix", b"%PDF-1.7 three");
+        write(&root, "folder/1.png", PNG);
 
         let scan = scan_settled(&root);
 
-        assert_eq!(scan.pdf_count, 2);
-        assert!(scan.works.is_empty() && scan.issues.is_empty());
+        assert_eq!(
+            paths(&scan),
+            ["folder", "folder/no suffix", "folder/two.PDF", "one.pdf"]
+        );
+        let mut titles: Vec<_> = scan.works.iter().map(|work| &work.title).collect();
+        titles.sort();
+        assert_eq!(titles, ["folder", "no suffix", "one", "two"]);
+        assert!(scan.issues.is_empty());
+    }
+
+    fn previous(scan: Scan) -> Previous {
+        let mut previous = Previous::default();
+        for work in scan.works {
+            match work.content {
+                Content::Images(pages) => previous.pages.extend(pages.into_iter().map(|page| {
+                    let path = [&work.path, &b"/"[..], &page.name].concat();
+                    (path, page)
+                })),
+                Content::Pdf(pdf) => {
+                    previous.pdfs.insert(work.path, (pdf, work.fingerprint));
+                }
+            }
+        }
+        previous
+    }
+
+    #[test]
+    fn a_pdf_that_is_still_being_copied_waits_without_holding_others_back() {
+        let root = TempDir::new().unwrap();
+        write(&root, "done.pdf", b"%PDF-1.7 done");
+        let known = previous(scan_settled(&root));
+        write(&root, "copying.pdf", b"%PDF-1.7 half");
+
+        let scan = scan(root.path(), &known, SystemTime::now()).unwrap();
+
+        assert_eq!(paths(&scan), ["done.pdf"]);
+        assert_eq!(scan.deferred, [b"copying.pdf".to_vec()]);
+    }
+
+    #[test]
+    fn a_renamed_pdf_is_recognized_at_once_with_the_same_fingerprint() {
+        let root = TempDir::new().unwrap();
+        write(&root, "old.pdf", b"%PDF-1.7 content");
+        let first = scan_settled(&root);
+        let fingerprint = first.works[0].fingerprint;
+        let known = previous(first);
+        fs::rename(root.path().join("old.pdf"), root.path().join("new.pdf")).unwrap();
+
+        let scan = scan(root.path(), &known, SystemTime::now()).unwrap();
+
+        assert_eq!(paths(&scan), ["new.pdf"]);
+        assert_eq!(scan.works[0].fingerprint, fingerprint);
+    }
+
+    #[test]
+    fn a_known_pdf_that_cannot_be_read_now_is_not_taken_for_deleted() {
+        let root = TempDir::new().unwrap();
+        write(&root, "a.pdf", b"%PDF-1.7 one");
+        let known = previous(scan_settled(&root));
+        write(&root, "a.pdf", b"%PDF-1.7 longer");
+        fs::set_permissions(root.path().join("a.pdf"), fs::Permissions::from_mode(0o0)).unwrap();
+
+        let scan = scan(root.path(), &known, later()).unwrap();
+
+        assert_eq!(scan.unreadable, [b"a.pdf".to_vec()]);
+        assert_eq!(issues(&scan), [("a.pdf".into(), IssueReason::Unreadable)]);
+    }
+
+    #[test]
+    fn pdf_fingerprints_differ_by_size_head_and_tail() {
+        let root = TempDir::new().unwrap();
+        let mut body = vec![b' '; 300_000];
+        body[..8].copy_from_slice(b"%PDF-1.7");
+        let print = |body: &[u8]| {
+            write(&root, "a.pdf", body);
+            pdf_fingerprint(&root.path().join("a.pdf")).unwrap()
+        };
+        let base = print(&body);
+        assert_eq!(print(&body), base);
+        assert_ne!(print(&body[..299_999]), base);
+        for at in [100, 299_000] {
+            let mut changed = body.clone();
+            changed[at] = b'x';
+            assert_ne!(print(&changed), base);
+        }
     }
 
     #[test]
@@ -575,44 +740,37 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_is_measured_once_and_again_when_it_changes() {
+    fn pages_are_measured_once_and_again_when_they_change() {
         let root = TempDir::new().unwrap();
-        let cover = |width, height| {
+        let picture = |width, height| {
             let mut body = std::io::Cursor::new(Vec::new());
             image::RgbImage::new(width, height)
                 .write_to(&mut body, image::ImageFormat::Png)
                 .unwrap();
             write(&root, "book/1.png", body.get_ref());
         };
-        cover(30, 40);
+        let shape = |scan: &Scan, at: usize| pages(&scan.works[0])[at].shape;
+        picture(30, 40);
         write(&root, "book/2.png", PNG);
-        write(&root, "broken/1.png", PNG);
 
         let first = scan_settled(&root);
-        let work = |scan: &Scan, path: &[u8]| {
-            let mut works = scan.works.iter();
-            works.find(|work| work.path == path).unwrap().clone()
-        };
         let size = Size {
             width: 30,
             height: 40,
         };
-        assert_eq!(work(&first, b"book").cover, Some(size));
-        assert_eq!(work(&first, b"broken").cover, None);
+        assert_eq!((shape(&first, 0), shape(&first, 1)), (Some(size), None));
 
+        let mut known = previous(first);
         let remembered = Size {
             width: 1,
             height: 2,
         };
-        let page = work(&first, b"book").pages[0].clone();
-        let mut previous = Previous::default();
-        previous.pages.insert(b"book/1.png".to_vec(), page);
-        previous.covers.insert(b"book/1.png".to_vec(), remembered);
-        let same = scan(root.path(), &previous, later()).unwrap();
-        assert_eq!(work(&same, b"book").cover, Some(remembered));
+        known.pages.get_mut(&b"book/1.png"[..]).unwrap().shape = Some(remembered);
+        let same = scan(root.path(), &known, later()).unwrap();
+        assert_eq!(shape(&same, 0), Some(remembered));
 
-        cover(50, 60);
-        let changed = scan(root.path(), &previous, later()).unwrap();
-        assert_eq!(work(&changed, b"book").cover.unwrap().width, 50);
+        picture(50, 60);
+        let changed = scan(root.path(), &known, later()).unwrap();
+        assert_eq!(shape(&changed, 0).unwrap().width, 50);
     }
 }

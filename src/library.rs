@@ -19,7 +19,6 @@ pub struct Summary {
     pub works: usize,
     pub issues: usize,
     pub deferred: usize,
-    pub pdfs: usize,
     pub changed: bool,
 }
 
@@ -119,7 +118,6 @@ impl Library {
             works: scan.works.len(),
             issues: scan.issues.len(),
             deferred: scan.deferred.len(),
-            pdfs: scan.pdf_count,
             changed,
         };
         *lock(&self.summary) = summary;
@@ -188,6 +186,18 @@ impl Library {
         } else {
             Thumbnail::Ready(body)
         })
+    }
+
+    /// The real path of a PDF, checked to still be one inside the library.
+    pub fn pdf_path(&self, id: &str) -> Result<Option<PathBuf>, Error> {
+        let Some(relative) = self.store().pdf(id)? else {
+            return Ok(None);
+        };
+        let Some(path) = resolve(&self.root, &[&relative])? else {
+            return Ok(None);
+        };
+        let is_pdf = media::detect_reader(File::open(&path)?)? == FileKind::Pdf;
+        Ok(is_pdf.then_some(path))
     }
 
     pub fn read_page(&self, id: &str, number: u32) -> Result<Option<(ImageKind, Vec<u8>)>, Error> {

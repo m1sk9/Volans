@@ -14,7 +14,8 @@ pub const LONG_EDGE: u32 = 800;
 /// Enough for an A3 sheet scanned at 600 dpi.
 pub const MAX_PIXELS: u64 = 80_000_000;
 const QUALITY: u8 = 82;
-const JPEG_HEAD: u64 = 256 * 1024;
+/// Most headers fit in the first, and a large EXIF or colour profile in the second.
+const JPEG_HEADS: [u64; 2] = [32 * 1024, 256 * 1024];
 const MAX_PROFILE: usize = 64 * 1024;
 
 /// As displayed, that is, after applying the EXIF orientation.
@@ -28,23 +29,29 @@ impl Size {
     pub fn pixels(self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
+
+    pub fn is_wide(self) -> bool {
+        self.width > self.height
+    }
 }
 
-/// Reads only the header. `None` when no thumbnail can be made.
+/// Reads only the header. `None` when it makes no sense.
 pub fn measure(kind: ImageKind, mut file: impl Read + Seek) -> Option<Size> {
     without_panic(|| {
         // The JPEG decoder reads its whole input even for the dimensions.
         if kind == ImageKind::Jpeg {
-            let mut head = Vec::new();
-            file.by_ref().take(JPEG_HEAD).read_to_end(&mut head).ok()?;
-            if let Ok(size) = size(reader(kind, Cursor::new(head))) {
-                return Some(size);
+            for length in JPEG_HEADS {
+                let mut head = Vec::new();
+                file.by_ref().take(length).read_to_end(&mut head).ok()?;
+                file.rewind().ok()?;
+                if let Ok(size) = size(reader(kind, Cursor::new(head))) {
+                    return Some(size);
+                }
             }
-            file.rewind().ok()?;
         }
         size(reader(kind, BufReader::new(file))).ok()
     })
-    .filter(|size| (1..=MAX_PIXELS).contains(&size.pixels()))
+    .filter(|size| size.pixels() > 0)
 }
 
 /// Makes a JPEG that fits in a `LONG_EDGE` square, never larger than the original.
@@ -272,7 +279,6 @@ mod tests {
         let crc = crc32(&body[12..29]);
         body[29..33].copy_from_slice(&crc.to_be_bytes());
 
-        assert_eq!(measure(ImageKind::Png, Cursor::new(&body)), None);
         assert_eq!(render(ImageKind::Png, &body), None);
     }
 
@@ -285,7 +291,7 @@ mod tests {
             body.extend([0; 0xfffd]);
         }
         body.extend(&plain[2..]);
-        assert!(body.len() as u64 > JPEG_HEAD);
+        assert!(body.len() as u64 > JPEG_HEADS[1]);
 
         let size = measure(ImageKind::Jpeg, Cursor::new(&body)).unwrap();
         assert_eq!((size.width, size.height), (30, 20));

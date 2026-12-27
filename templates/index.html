@@ -25,13 +25,10 @@
   <main>
     <h1 class="vh">一覧</h1>
     {% if summary.deferred > 0 %}
-    <p class="notice">コピー中の可能性があるフォルダを {{ summary.deferred }} 件見送りました．1〜2 分後に自動で確かめ直します．</p>
+    <p class="notice">コピー中の可能性があるものを {{ summary.deferred }} 件見送りました．1〜2 分後に自動で確かめ直します．</p>
     {% endif %}
     {% if summary.issues > 0 %}
     <p class="notice">取り込めなかったものが {{ summary.issues }} 件あります．<a href="/issues">一覧を見る</a></p>
-    {% endif %}
-    {% if summary.pdfs > 0 %}
-    <p class="notice">PDF が {{ summary.pdfs }} 件ありますが，まだ表示できません．</p>
     {% endif %}
     {% if !resume.is_empty() %}
     <section class="resume" aria-labelledby="resume">
@@ -44,7 +41,7 @@
     <section aria-labelledby="all">
       <h2 id="all">すべての作品</h2>
       {% if works.is_empty() %}
-      <p>作品がありません．画像を入れたフォルダを蔵書フォルダに置いて，再スキャンしてください．</p>
+      <p>作品がありません．画像を入れたフォルダか PDF を蔵書フォルダに置いて，再スキャンしてください．</p>
       {% else %}
       <ul class="hang">
         {% for work in works %}{% include "card.html" %}{% endfor %}
