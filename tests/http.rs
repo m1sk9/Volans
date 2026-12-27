@@ -104,6 +104,17 @@ impl App {
         self.send(request).await
     }
 
+    async fn search(&self, query: &str) -> String {
+        let body = format!("q={}", percent_encoded(query));
+        let request = request(Method::POST, "/search")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap();
+        let response = self.send(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        text(response).await
+    }
+
     async fn thumbnail(&self) -> Response<Body> {
         self.get(&format!("/api/works/{}/thumb", self.id())).await
     }
@@ -119,6 +130,10 @@ fn request(method: Method, path: &str) -> axum::http::request::Builder {
         .method(method)
         .uri(path)
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
+}
+
+fn percent_encoded(text: &str) -> String {
+    text.bytes().map(|byte| format!("%{byte:02X}")).collect()
 }
 
 fn pdf_body() -> Vec<u8> {
@@ -400,6 +415,47 @@ async fn only_the_pdf_worker_may_compile_webassembly() {
     }
     let wasm = app.get("/static/pdfjs/wasm/openjpeg.wasm").await;
     assert_eq!(wasm.headers()["content-type"], "application/wasm");
+}
+
+#[tokio::test]
+async fn a_search_finds_works_and_pages_in_any_spelling() {
+    let app = App::new();
+    let folder = app.root.path().join("作者 A/カ\u{3099}ラスの海");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("1.png"), png(1)).unwrap();
+    fs::write(folder.join("ＷＡＶＥ.png"), png(2)).unwrap();
+    let pdf = app.add_pdf("硝子.pdf", &pdf_body());
+
+    let found = app.search("がらす　a").await;
+    assert!(found.contains("<mark>ガラス</mark>の海"));
+    assert!(found.contains("1 件") && !found.contains("ファイル名に"));
+
+    let found = app.search("wave 海").await;
+    assert!(found.contains("#page=2\"") && found.contains("<mark>ＷＡＶＥ</mark>.png"));
+    assert!(!found.contains("作品名・フォルダ名に"));
+
+    assert!(app.search("硝").await.contains(&pdf));
+    assert!(app.search("ない").await.contains("見つかりませんでした"));
+
+    fs::rename(&folder, app.root.path().join("作者 A/別の名前")).unwrap();
+    app.rescan();
+    assert!(app.search("がらす").await.contains("見つかりませんでした"));
+}
+
+#[tokio::test]
+async fn a_search_escapes_names_and_the_query() {
+    let app = App::new();
+    let found = app.search("<s>").await;
+    assert!(found.contains("<mark>&#60;s&#62;</mark>&#38;book"));
+    let missing = app.search("<img src=x>").await;
+    assert!(missing.contains("&#60;img src=x&#62;") && !missing.contains("<img"));
+}
+
+#[tokio::test]
+async fn a_search_is_not_possible_through_the_url() {
+    let app = App::new();
+    let status = app.get("/search?q=a").await.status();
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]

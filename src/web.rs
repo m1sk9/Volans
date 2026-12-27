@@ -2,6 +2,7 @@ use crate::assets::{self, Asset};
 use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
 use crate::natural::{NaturalKey, display_name};
 use crate::scan::IssueReason;
+use crate::search;
 use crate::store::{Change, Entry, Update};
 use crate::thumb::Size;
 use askama::Template;
@@ -10,8 +11,9 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Form, Json, Router};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::Semaphore;
@@ -55,6 +57,7 @@ pub fn router(library: Arc<Library>, port: u16) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/issues", get(issues))
+        .route("/search", post(search))
         .route("/works/{id}", get(reader))
         .route("/api/works/{id}", get(work))
         .route("/api/works/{id}/pages/{number}", get(page))
@@ -153,10 +156,14 @@ fn render(template: &impl Template) -> Result<Html<String>, Failure> {
     template.render().map(Html).map_err(|_| INTERNAL)
 }
 
+/// A name in parts, each with whether it matches the search.
+type Marked = Vec<(String, bool)>;
+
 struct Card {
     id: String,
     title: String,
-    folder: String,
+    name: Marked,
+    folder: Marked,
     is_pdf: bool,
     page_count: Option<u32>,
     page: Option<u32>,
@@ -164,7 +171,7 @@ struct Card {
 }
 
 impl Card {
-    fn new(entry: &Entry) -> Self {
+    fn new(entry: &Entry, terms: &[String]) -> Self {
         let folder = match entry.path.iter().rposition(|&byte| byte == b'/') {
             Some(end) => display_name(&entry.path[..end]).replace('/', " / "),
             None => String::new(),
@@ -172,7 +179,8 @@ impl Card {
         Self {
             id: entry.id.clone(),
             title: entry.title.clone(),
-            folder,
+            name: search::mark(&entry.title, terms),
+            folder: search::mark(&folder, terms),
             is_pdf: entry.is_pdf,
             page_count: entry.page_count,
             page: entry.progress.map(|progress| progress.page),
@@ -209,7 +217,7 @@ async fn index(State(library): State<Arc<Library>>) -> Result<Html<String>, Fail
     .await?;
     entries
         .sort_by_cached_key(|entry| (NaturalKey::new(entry.title.as_bytes()), entry.path.clone()));
-    let works = entries.iter().map(Card::new).collect();
+    let works = entries.iter().map(|entry| Card::new(entry, &[])).collect();
     entries.retain(|entry| {
         entry
             .progress
@@ -218,9 +226,64 @@ async fn index(State(library): State<Arc<Library>>) -> Result<Html<String>, Fail
     entries
         .sort_by_key(|entry| std::cmp::Reverse(entry.progress.map(|progress| progress.updated_at)));
     render(&IndexTemplate {
-        resume: entries.iter().map(Card::new).collect(),
+        resume: entries.iter().map(|entry| Card::new(entry, &[])).collect(),
         works,
         summary,
+    })
+}
+
+#[derive(Deserialize)]
+struct SearchBody {
+    q: String,
+}
+
+struct FileRow {
+    work: Card,
+    page: usize,
+    name: Marked,
+}
+
+/// Only the results: the list page puts them in place of its works, because a
+/// page of its own would need the query in the URL to survive going back.
+#[derive(Template)]
+#[template(path = "search.html")]
+struct SearchTemplate {
+    query: String,
+    works: Vec<Card>,
+    files: Vec<FileRow>,
+    files_left_out: usize,
+}
+
+async fn search(
+    State(library): State<Arc<Library>>,
+    Form(SearchBody { q }): Form<SearchBody>,
+) -> Result<Html<String>, Failure> {
+    let terms = search::terms(&q);
+    let (terms, hits, entries) = blocking(library, |library| {
+        let hits = library.search(&terms)?;
+        Ok((terms, hits, library.store().entries()?))
+    })
+    .await?;
+    let entries: HashMap<_, _> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    let card = |id: &String| Some(Card::new(entries.get(id.as_str())?, &terms));
+    render(&SearchTemplate {
+        query: q.trim().chars().take(search::MAX_QUERY).collect(),
+        works: hits.works.iter().filter_map(card).collect(),
+        files: hits
+            .files
+            .iter()
+            .filter_map(|file| {
+                Some(FileRow {
+                    work: card(&file.id)?,
+                    page: file.page,
+                    name: search::mark(&file.name, &terms),
+                })
+            })
+            .collect(),
+        files_left_out: hits.files_left_out,
     })
 }
 

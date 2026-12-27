@@ -1,5 +1,7 @@
 use crate::media::{self, FileKind, ImageKind};
+use crate::natural::NaturalKey;
 use crate::scan::{self, Page, Scan};
+use crate::search::{self, Hits};
 use crate::store::{self, Store};
 use crate::thumb;
 use sha2::{Digest, Sha256};
@@ -71,6 +73,7 @@ pub struct Library {
     root: PathBuf,
     thumbnails: PathBuf,
     unfinished: AtomicU64,
+    index: Mutex<Option<search::Index>>,
     store: Mutex<Store>,
     summary: Mutex<Summary>,
     scanning: Mutex<()>,
@@ -91,6 +94,7 @@ impl Library {
             root,
             thumbnails,
             unfinished: AtomicU64::default(),
+            index: Mutex::default(),
             store: Mutex::new(store),
             summary: Mutex::default(),
             scanning: Mutex::default(),
@@ -121,6 +125,9 @@ impl Library {
             changed,
         };
         *lock(&self.summary) = summary;
+        if changed {
+            *lock(&self.index) = None;
+        }
         self.forget_thumbnails()?;
         Ok(summary)
     }
@@ -186,6 +193,21 @@ impl Library {
         } else {
             Thumbnail::Ready(body)
         })
+    }
+
+    pub fn search(&self, terms: &[String]) -> Result<Hits, Error> {
+        let mut index = lock(&self.index);
+        let index = match &mut *index {
+            Some(index) => index,
+            empty => {
+                let mut works = self.store().search_sources()?;
+                works.sort_by_cached_key(|work| {
+                    (NaturalKey::new(work.title.as_bytes()), work.path.clone())
+                });
+                empty.insert(search::Index::new(works))
+            }
+        };
+        Ok(index.find(terms))
     }
 
     /// The real path of a PDF, checked to still be one inside the library.

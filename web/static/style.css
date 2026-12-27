@@ -22,7 +22,7 @@ button { cursor: pointer; touch-action: manipulation; }
 
 /* Icons and their 44px targets */
 .icon { display: block; width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.tools { display: flex; gap: 4px; margin: 0 -11px 0 auto; }
+.tools { display: flex; gap: 4px; margin-right: -11px; }
 .tool { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 4px; padding: 0; background: none; color: var(--soft); }
 .tool:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 9%, transparent); }
 .tool:focus-visible { outline-offset: -3px; }
@@ -32,6 +32,15 @@ button { cursor: pointer; touch-action: manipulation; }
 /* List */
 .wall { max-width: 1600px; margin: 0 auto; padding: 0 clamp(20px, 5vw, 80px) 96px; }
 .top { display: flex; align-items: center; gap: 24px; padding: 28px 0 0; }
+.top > :nth-child(2) { margin-left: auto; }
+.search { flex: 0 1 320px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--soft); color: var(--soft); }
+.search:focus-within { border-color: var(--ink); color: var(--ink); }
+.search:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 5px; }
+.search .icon { width: 19px; height: 19px; }
+.search input { width: 100%; min-width: 0; min-height: 44px; border: 0; border-radius: 0; padding: 8px 2px; background: none; color: var(--ink); appearance: none; }
+.search input::placeholder { color: var(--soft); opacity: 1; }
+.search input:focus-visible { outline: 0; }
+mark { background: none; color: inherit; text-decoration: underline 2px; text-underline-offset: 4px; }
 .logo { font-size: 17px; font-weight: 600; padding: 8px 0; }
 h2, .heading { margin: 64px 0 24px; font-size: 14px; color: var(--soft); }
 .heading { margin-top: 36px; }
@@ -74,6 +83,14 @@ th { border: 0; color: var(--soft); font-weight: 400; }
 .hang .work { --h: 236px; max-width: 100%; }
 .hang .work a { display: grid; grid-template-rows: var(--h) auto; }
 .hang .art, .hang .paper { align-self: end; }
+
+#results h2:first-child, #results section:first-child h2 { margin-top: 36px; }
+.files { max-width: 760px; }
+.files a { display: flex; align-items: center; gap: 20px; border-top: 1px solid var(--rule); padding: 12px 0; }
+.files .art, .files .paper { flex: none; width: 44px; height: 60px; padding: 0; object-fit: cover; overflow: hidden; font-size: 0; }
+.files .paper i { font-size: 0; }
+.files .name { margin: 0; }
+.files a:hover .name { text-decoration: underline; }
 
 /* Reader */
 .room { position: relative; height: 100dvh; overflow: hidden; background: light-dark(#dededc, #111214); }
@@ -124,6 +141,11 @@ th { border: 0; color: var(--soft); font-weight: 400; }
 @media (max-width: 700px) {
   .top { gap: 0 16px; padding-top: 12px; }
   .logo { padding: 10px 0; }
+  .top { flex-wrap: wrap; }
+  .top .tools { margin-left: auto; }
+  .search { order: 3; flex: 1 0 100%; margin-top: 4px; }
+  /* iOS zooms in on fields with smaller text. */
+  .search input { font-size: 16px; }
   h2 { margin: 44px 0 18px; }
   .resume h2 { margin: 28px 0 6px; }
   .resume ul { column-gap: 24px; margin: 0 -20px; padding: 12px 20px; scroll-snap-type: x proximity; scroll-padding: 20px; }

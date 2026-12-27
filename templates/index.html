@@ -6,12 +6,18 @@
   <title>shelf</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/list.js"></script>
+  <script type="module" src="/static/search.js"></script>
 </head>
 <body>
 {% include "icons.html" %}
 <div class="wall">
   <header class="top">
     <a class="logo" href="/">shelf</a>
+    <form class="search" id="search" role="search" method="post" action="/search">
+      <label class="vh" for="q">検索</label>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="q" name="q" type="search" maxlength="200" placeholder="作品名・フォルダ名・ファイル名で検索" title="検索（/）" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+    </form>
     <div class="tools">
       <button type="button" class="tool" id="thumbs" aria-label="サムネイルを隠す" title="サムネイルを隠す">
         <svg class="icon when-on" aria-hidden="true"><use href="#i-rows"/></svg>
@@ -24,6 +30,9 @@
   </header>
   <main>
     <h1 class="vh">一覧</h1>
+    <p class="vh" id="found" role="status"></p>
+    <div id="results" hidden></div>
+    <div id="shelf">
     {% if summary.deferred > 0 %}
     <p class="notice">コピー中の可能性があるものを {{ summary.deferred }} 件見送りました．1〜2 分後に自動で確かめ直します．</p>
     {% endif %}
@@ -48,6 +57,7 @@
       </ul>
       {% endif %}
     </section>
+    </div>
   </main>
 </div>
 </body>

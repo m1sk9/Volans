@@ -1,8 +1,10 @@
 use crate::media::ImageKind;
 use crate::reconcile::{Found, Known, reconcile};
 use crate::scan::{Content, Fingerprint, Issue, IssueReason, Page, Pdf, Previous, Scan, Work};
+use crate::search;
 use crate::thumb::{MAX_PIXELS, Size};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::collections::HashMap;
 use std::path::Path;
 
 const SCHEMA_V1: &str = "
@@ -376,6 +378,26 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    pub fn search_sources(&self) -> Result<Vec<search::Source>> {
+        let mut names: HashMap<String, Vec<Vec<u8>>> = HashMap::new();
+        let mut statement = self
+            .connection
+            .prepare("SELECT work_id, name FROM pages ORDER BY work_id, number")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            names.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        let entries = self.entries()?.into_iter();
+        Ok(entries
+            .map(|entry| search::Source {
+                files: names.remove(&entry.id).unwrap_or_default(),
+                id: entry.id,
+                path: entry.path,
+                title: entry.title,
+            })
+            .collect())
     }
 
     pub fn page(&self, id: &str, number: u32) -> Result<Option<PageLocation>> {
