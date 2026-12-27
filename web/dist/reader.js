@@ -1,6 +1,7 @@
-import { actionForKey, actionForSide, parsePage, targetPage, } from "./nav.js";
+import { actionForKey, actionForSide, targetPage } from "./nav.js";
 import { PageCache } from "./pages.js";
 import { ProgressSaver } from "./progress.js";
+const SLIDER_DELAY = 150;
 function element(id, type) {
     const found = document.getElementById(id);
     if (!(found instanceof type)) {
@@ -8,15 +9,17 @@ function element(id, type) {
     }
     return found;
 }
+const room = element("room", HTMLElement);
+const sheet = element("sheet", HTMLElement);
 const image = element("page", HTMLImageElement);
 const message = element("message", HTMLElement);
-const pageForm = element("page-form", HTMLFormElement);
-const pageInput = element("page-input", HTMLInputElement);
+const now = element("now", HTMLElement);
+const slider = element("slider", HTMLInputElement);
 const fullscreenButton = element("fullscreen", HTMLButtonElement);
 const leftButton = element("left", HTMLButtonElement);
 const rightButton = element("right", HTMLButtonElement);
 const listLink = element("list", HTMLAnchorElement);
-const api = `/api/works/${document.body.dataset["work"]}`;
+const api = `/api/works/${room.dataset["work"]}`;
 async function request(path, init) {
     const response = await fetch(path, init);
     if (!response.ok) {
@@ -38,13 +41,27 @@ async function save(page) {
         throw error;
     }
 }
+function toggleFullscreen() {
+    // Undefined on iPhone, where only videos can fill the screen.
+    if (!document.fullscreenEnabled) {
+        return;
+    }
+    const change = document.fullscreenElement ? document.exitFullscreen() : room.requestFullscreen();
+    change.catch(() => { });
+}
 function start(work) {
     let { page } = work;
+    let sliding;
     const pages = new PageCache(work.pageCount, async (number, signal) => (await request(`${api}/pages/${number}`, { signal })).blob());
     const progress = new ProgressSaver(page, save);
+    function showNumber(number) {
+        now.textContent = String(number);
+        slider.value = String(number);
+        slider.setAttribute("aria-valuetext", `${work.pageCount} ページ中 ${number} ページ`);
+    }
     async function show() {
         const wanted = page;
-        pageInput.value = String(wanted);
+        showNumber(wanted);
         image.classList.add("loading");
         try {
             const url = await pages.open(wanted);
@@ -68,11 +85,14 @@ function start(work) {
         }
     }
     function goTo(target) {
-        if (target !== page) {
-            page = target;
-            progress.turnedTo(page);
-            void show();
+        clearTimeout(sliding);
+        if (target === page) {
+            showNumber(page);
+            return;
         }
+        page = target;
+        progress.turnedTo(page);
+        void show();
     }
     async function leave() {
         await progress.flush();
@@ -81,9 +101,7 @@ function start(work) {
     function run(action) {
         switch (action) {
             case "fullscreen":
-                (document.fullscreenElement
-                    ? document.exitFullscreen()
-                    : document.documentElement.requestFullscreen()).catch(() => { });
+                toggleFullscreen();
                 break;
             case "list":
                 if (!document.fullscreenElement) {
@@ -95,7 +113,7 @@ function start(work) {
         }
     }
     document.addEventListener("keydown", (event) => {
-        if (event.isComposing || event.target === pageInput) {
+        if (event.isComposing) {
             return;
         }
         if (event.key === " " && event.target instanceof HTMLButtonElement) {
@@ -106,15 +124,14 @@ function start(work) {
             return;
         }
         event.preventDefault();
-        const turnsPage = !["fullscreen", "list"].includes(action);
-        if (!event.repeat || turnsPage) {
+        if (!event.repeat || (action !== "fullscreen" && action !== "list")) {
             run(action);
         }
     });
     function onClick(button, action) {
         button.addEventListener("click", (event) => {
             // Mouse clicks only: keyboard users need the focus to stay here, while
-            // after a mouse click the space bar should turn pages again.
+            // after a mouse click a ring over the picture would be in the way.
             if (event.detail > 0) {
                 button.blur();
             }
@@ -124,19 +141,20 @@ function start(work) {
     onClick(leftButton, actionForSide("left"));
     onClick(rightButton, actionForSide("right"));
     onClick(fullscreenButton, "fullscreen");
-    pageForm.addEventListener("submit", (event) => {
-        event.preventDefault();
-        goTo(parsePage(pageInput.value, work.pageCount) ?? page);
-        pageInput.blur();
+    sheet.addEventListener("click", () => room.classList.toggle("quiet"));
+    // Not every step of a drag: each would start loading pages nobody looks at.
+    slider.addEventListener("input", () => {
+        const target = Number(slider.value);
+        showNumber(target);
+        clearTimeout(sliding);
+        sliding = setTimeout(() => goTo(target), SLIDER_DELAY);
     });
-    pageInput.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-            pageInput.blur();
-        }
-    });
-    pageInput.addEventListener("focus", () => pageInput.select());
-    pageInput.addEventListener("blur", () => {
-        pageInput.value = String(page);
+    slider.addEventListener("change", () => goTo(Number(slider.value)));
+    fullscreenButton.hidden = !document.fullscreenEnabled;
+    document.addEventListener("fullscreenchange", () => {
+        const text = document.fullscreenElement ? "全画面をやめる" : "全画面にする";
+        fullscreenButton.title = `${text}（F）`;
+        fullscreenButton.setAttribute("aria-label", text);
     });
     listLink.addEventListener("click", (event) => {
         if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {

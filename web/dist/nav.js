@@ -40,10 +40,6 @@ export function targetPage(action, page, pageCount) {
             return page;
     }
 }
-export function parsePage(input, pageCount) {
-    const digits = input.normalize("NFKC").trim();
-    return /^\d+$/.test(digits) ? Math.min(Math.max(Number(digits), 1), pageCount) : null;
-}
 export function pagesToKeep(page, pageCount) {
     return [page, page + 1, page + 2, page - 1].filter((candidate) => candidate >= 1 && candidate <= pageCount);
 }

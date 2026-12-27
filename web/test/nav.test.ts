@@ -5,7 +5,6 @@ import {
   actionForKey,
   actionForSide,
   pagesToKeep,
-  parsePage,
   targetPage,
 } from "../src/nav.ts";
 
@@ -51,16 +50,6 @@ test("page turns stop at both ends", () => {
   assert.equal(targetPage("first", 3, 5), 1);
   assert.equal(targetPage("last", 3, 5), 5);
   assert.equal(targetPage("fullscreen", 3, 5), 3);
-});
-
-test("a typed page is clamped, and anything but digits is refused", () => {
-  assert.equal(parsePage(" 3 ", 5), 3);
-  assert.equal(parsePage("\uff13", 5), 3);
-  assert.equal(parsePage("0", 5), 1);
-  assert.equal(parsePage("99", 5), 5);
-  for (const input of ["", "-1", "1.5", "1e1", "abc"]) {
-    assert.equal(parsePage(input, 5), null);
-  }
 });
 
 test("two pages ahead and one behind are kept, nearest first", () => {

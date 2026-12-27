@@ -2,16 +2,21 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>shelf</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body class="list">
-  <header>
-    <h1>取り込めなかったもの</h1>
-    <a href="/">一覧へ</a>
+<body>
+{% include "icons.html" %}
+<div class="wall">
+  <header class="top">
+    <a class="logo" href="/">shelf</a>
+    <div class="tools">
+      <a class="tool" href="/" aria-label="一覧へ戻る" title="一覧へ戻る"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></a>
+    </div>
   </header>
   <main>
+    <h1 class="heading">取り込めなかったもの</h1>
     {% if issues.is_empty() %}
     <p>ありません．</p>
     {% else %}
@@ -25,5 +30,6 @@
     </table>
     {% endif %}
   </main>
+</div>
 </body>
 </html>

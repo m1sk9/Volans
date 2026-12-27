@@ -27,6 +27,9 @@ declare module "node:path" {
 declare module "node:url" {
   export function fileURLToPath(url: URL): string;
 }
+declare module "node:vm" {
+  export function runInNewContext(code: string, globals: object): unknown;
+}
 interface ImportMeta {
   url: string;
 }

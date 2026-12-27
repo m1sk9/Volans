@@ -53,11 +53,6 @@ export function targetPage(action: Action, page: number, pageCount: number): num
   }
 }
 
-export function parsePage(input: string, pageCount: number): number | null {
-  const digits = input.normalize("NFKC").trim();
-  return /^\d+$/.test(digits) ? Math.min(Math.max(Number(digits), 1), pageCount) : null;
-}
-
 export function pagesToKeep(page: number, pageCount: number): number[] {
   return [page, page + 1, page + 2, page - 1].filter(
     (candidate) => candidate >= 1 && candidate <= pageCount,

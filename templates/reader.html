@@ -2,29 +2,34 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>shelf</title>
   <link rel="stylesheet" href="/static/style.css">
   <script type="module" src="/static/reader.js"></script>
 </head>
-<body class="reader" data-work="{{ id }}">
-  <header>
-    <a id="list" href="/">一覧へ</a>
-    <h1>{{ title }}</h1>
-    <form id="page-form">
-      <input id="page-input" inputmode="numeric" autocomplete="off" aria-label="ページ番号" size="4">
-      / {{ page_count }}
-    </form>
-    <button id="fullscreen" type="button" title="全画面を切り替える（F）">全画面</button>
-  </header>
-  <main>
-    <button id="left" type="button" aria-label="次のページ">‹</button>
-    <div class="stage">
-      <img id="page" alt="" hidden>
-      <p id="message" role="status"></p>
+<body>
+{% include "icons.html" %}
+<main class="room" id="room" data-work="{{ id }}">
+  <h1 class="vh">{{ title }}</h1>
+  <div class="sheet" id="sheet">
+    <img id="page" alt="" hidden>
+    <p id="message" role="status"></p>
+  </div>
+  <div class="over upper">
+    <a class="chip square" id="list" href="/" aria-label="一覧へ戻る" title="一覧へ戻る（Esc）"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></a>
+  </div>
+  <button type="button" class="side left" id="left" aria-label="次のページ"></button>
+  <button type="button" class="side right" id="right" aria-label="前のページ"></button>
+  <div class="over lower">
+    <div class="chip">
+      <span class="count"><span id="now">–</span> / {{ page_count }}</span>
+      <input type="range" id="slider" dir="rtl" min="1" max="{{ page_count }}" value="1" autocomplete="off" aria-label="ページ">
+      <button type="button" class="tool" id="fullscreen" aria-label="全画面にする" title="全画面にする（F）" hidden>
+        <svg class="icon when-window" aria-hidden="true"><use href="#i-expand"/></svg>
+        <svg class="icon when-full" aria-hidden="true"><use href="#i-shrink"/></svg>
+      </button>
     </div>
-    <button id="right" type="button" aria-label="前のページ">›</button>
-  </main>
-  <footer>← → / Space: めくる　Home / End: 最初・最後　F: 全画面　Esc: 一覧</footer>
+  </div>
+</main>
 </body>
 </html>

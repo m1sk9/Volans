@@ -2,6 +2,7 @@ use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
 use crate::natural::{NaturalKey, display_name};
 use crate::scan::IssueReason;
 use crate::store::{Entry, Update};
+use crate::thumb::Size;
 use askama::Template;
 use axum::extract::{MatchedPath, Path, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -42,12 +43,13 @@ const SECURITY_HEADERS: [(HeaderName, HeaderValue); 5] = [
 ];
 
 const JS: &str = "text/javascript; charset=utf-8";
-const ASSETS: [(&str, &str, &str); 5] = [
+const ASSETS: [(&str, &str, &str); 6] = [
     (
         "style.css",
         "text/css; charset=utf-8",
         include_str!("../web/static/style.css"),
     ),
+    ("list.js", JS, include_str!("../web/dist/list.js")),
     ("nav.js", JS, include_str!("../web/dist/nav.js")),
     ("pages.js", JS, include_str!("../web/dist/pages.js")),
     ("progress.js", JS, include_str!("../web/dist/progress.js")),
@@ -154,6 +156,7 @@ struct Card {
     folder: String,
     page_count: u32,
     page: Option<u32>,
+    cover: Option<Size>,
 }
 
 impl Card {
@@ -168,6 +171,16 @@ impl Card {
             folder,
             page_count: entry.page_count,
             page: entry.progress.map(|progress| progress.page),
+            cover: entry.cover,
+        }
+    }
+
+    fn shape(&self) -> &'static str {
+        match self.cover {
+            Some(Size { width, height }) if width / 3 >= height => "is-wide is-banner",
+            Some(Size { width, height }) if width > height => "is-wide",
+            Some(Size { width, height }) if height / 3 >= width => "is-strip",
+            _ => "",
         }
     }
 

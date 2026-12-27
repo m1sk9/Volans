@@ -2,16 +2,28 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>shelf</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/list.js"></script>
 </head>
-<body class="list">
-  <header>
-    <h1>shelf</h1>
-    <form method="post" action="/api/rescan"><button>再スキャン</button></form>
+<body>
+{% include "icons.html" %}
+<div class="wall">
+  <header class="top">
+    <a class="logo" href="/">shelf</a>
+    <div class="tools">
+      <button type="button" class="tool" id="thumbs" aria-label="サムネイルを隠す" title="サムネイルを隠す">
+        <svg class="icon when-on" aria-hidden="true"><use href="#i-rows"/></svg>
+        <svg class="icon when-off" aria-hidden="true"><use href="#i-image"/></svg>
+      </button>
+      <form method="post" action="/api/rescan">
+        <button class="tool" aria-label="再スキャン" title="再スキャン"><svg class="icon" aria-hidden="true"><use href="#i-rescan"/></svg></button>
+      </form>
+    </div>
   </header>
   <main>
+    <h1 class="vh">一覧</h1>
     {% if summary.deferred > 0 %}
     <p class="notice">コピー中の可能性があるフォルダを {{ summary.deferred }} 件見送りました．1〜2 分後に自動で確かめ直します．</p>
     {% endif %}
@@ -22,23 +34,24 @@
     <p class="notice">PDF が {{ summary.pdfs }} 件ありますが，まだ表示できません．</p>
     {% endif %}
     {% if !resume.is_empty() %}
-    <section>
-      <h2>続きから</h2>
-      <ul class="works">
+    <section class="resume" aria-labelledby="resume">
+      <h2 id="resume">続きから</h2>
+      <ul>
         {% for work in resume %}{% include "card.html" %}{% endfor %}
       </ul>
     </section>
     {% endif %}
-    <section>
-      <h2>すべての作品（{{ works.len() }}）</h2>
+    <section aria-labelledby="all">
+      <h2 id="all">すべての作品</h2>
       {% if works.is_empty() %}
       <p>作品がありません．画像を入れたフォルダを蔵書フォルダに置いて，再スキャンしてください．</p>
       {% else %}
-      <ul class="works">
+      <ul class="hang">
         {% for work in works %}{% include "card.html" %}{% endfor %}
       </ul>
       {% endif %}
     </section>
   </main>
+</div>
 </body>
 </html>

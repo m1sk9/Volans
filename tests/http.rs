@@ -136,6 +136,7 @@ async fn every_response_carries_the_security_headers() {
         "/favicon.ico",
         "/static/style.css",
         "/static/reader.js",
+        "/static/list.js",
         "/static/none.js",
         "/no-such-route",
         "/api/rescan",
@@ -227,6 +228,29 @@ async fn the_position_is_saved() {
 
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(app.state().await, json!({"pageCount": 3, "page": 2}));
+}
+
+#[tokio::test]
+async fn the_list_reserves_the_place_of_each_cover() {
+    let app = App::new();
+    assert!(!text(app.get("/").await).await.contains("<img"));
+
+    app.replace_cover(&picture(300, 200));
+
+    let list = text(app.get("/").await).await;
+    assert!(list.contains(&format!(
+        r#"<img class="art" src="/api/works/{}/thumb" width="300" height="200" alt="" loading="lazy""#,
+        app.id()
+    )));
+    assert!(list.contains(r#"class="work is-wide""#));
+}
+
+#[tokio::test]
+async fn the_switch_for_thumbnails_runs_before_the_first_picture() {
+    let app = App::new();
+    let list = text(app.get("/").await).await;
+    let (head, _) = list.split_once("</head>").unwrap();
+    assert!(head.contains(r#"<script src="/static/list.js"></script>"#));
 }
 
 #[tokio::test]

@@ -1,10 +1,4 @@
-import {
-  type Action,
-  actionForKey,
-  actionForSide,
-  parsePage,
-  targetPage,
-} from "./nav.ts";
+import { type Action, actionForKey, actionForSide, targetPage } from "./nav.ts";
 import { PageCache } from "./pages.ts";
 import { ProgressSaver } from "./progress.ts";
 
@@ -12,6 +6,8 @@ interface Work {
   pageCount: number;
   page: number;
 }
+
+const SLIDER_DELAY = 150;
 
 function element<T extends HTMLElement>(id: string, type: new () => T): T {
   const found = document.getElementById(id);
@@ -21,16 +17,18 @@ function element<T extends HTMLElement>(id: string, type: new () => T): T {
   return found;
 }
 
+const room = element("room", HTMLElement);
+const sheet = element("sheet", HTMLElement);
 const image = element("page", HTMLImageElement);
 const message = element("message", HTMLElement);
-const pageForm = element("page-form", HTMLFormElement);
-const pageInput = element("page-input", HTMLInputElement);
+const now = element("now", HTMLElement);
+const slider = element("slider", HTMLInputElement);
 const fullscreenButton = element("fullscreen", HTMLButtonElement);
 const leftButton = element("left", HTMLButtonElement);
 const rightButton = element("right", HTMLButtonElement);
 const listLink = element("list", HTMLAnchorElement);
 
-const api = `/api/works/${document.body.dataset["work"]}`;
+const api = `/api/works/${room.dataset["work"]}`;
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(path, init);
@@ -54,16 +52,32 @@ async function save(page: number): Promise<void> {
   }
 }
 
+function toggleFullscreen(): void {
+  // Undefined on iPhone, where only videos can fill the screen.
+  if (!document.fullscreenEnabled) {
+    return;
+  }
+  const change = document.fullscreenElement ? document.exitFullscreen() : room.requestFullscreen();
+  change.catch(() => {});
+}
+
 function start(work: Work): void {
   let { page } = work;
+  let sliding: ReturnType<typeof setTimeout> | undefined;
   const pages = new PageCache(work.pageCount, async (number, signal) =>
     (await request(`${api}/pages/${number}`, { signal })).blob(),
   );
   const progress = new ProgressSaver(page, save);
 
+  function showNumber(number: number): void {
+    now.textContent = String(number);
+    slider.value = String(number);
+    slider.setAttribute("aria-valuetext", `${work.pageCount} ページ中 ${number} ページ`);
+  }
+
   async function show(): Promise<void> {
     const wanted = page;
-    pageInput.value = String(wanted);
+    showNumber(wanted);
     image.classList.add("loading");
     try {
       const url = await pages.open(wanted);
@@ -87,11 +101,14 @@ function start(work: Work): void {
   }
 
   function goTo(target: number): void {
-    if (target !== page) {
-      page = target;
-      progress.turnedTo(page);
-      void show();
+    clearTimeout(sliding);
+    if (target === page) {
+      showNumber(page);
+      return;
     }
+    page = target;
+    progress.turnedTo(page);
+    void show();
   }
 
   async function leave(): Promise<void> {
@@ -102,10 +119,7 @@ function start(work: Work): void {
   function run(action: Action): void {
     switch (action) {
       case "fullscreen":
-        (document.fullscreenElement
-          ? document.exitFullscreen()
-          : document.documentElement.requestFullscreen()
-        ).catch(() => {});
+        toggleFullscreen();
         break;
       case "list":
         if (!document.fullscreenElement) {
@@ -118,7 +132,7 @@ function start(work: Work): void {
   }
 
   document.addEventListener("keydown", (event) => {
-    if (event.isComposing || event.target === pageInput) {
+    if (event.isComposing) {
       return;
     }
     if (event.key === " " && event.target instanceof HTMLButtonElement) {
@@ -129,8 +143,7 @@ function start(work: Work): void {
       return;
     }
     event.preventDefault();
-    const turnsPage = !["fullscreen", "list"].includes(action);
-    if (!event.repeat || turnsPage) {
+    if (!event.repeat || (action !== "fullscreen" && action !== "list")) {
       run(action);
     }
   });
@@ -138,7 +151,7 @@ function start(work: Work): void {
   function onClick(button: HTMLButtonElement, action: Action): void {
     button.addEventListener("click", (event) => {
       // Mouse clicks only: keyboard users need the focus to stay here, while
-      // after a mouse click the space bar should turn pages again.
+      // after a mouse click a ring over the picture would be in the way.
       if (event.detail > 0) {
         button.blur();
       }
@@ -148,20 +161,22 @@ function start(work: Work): void {
   onClick(leftButton, actionForSide("left"));
   onClick(rightButton, actionForSide("right"));
   onClick(fullscreenButton, "fullscreen");
+  sheet.addEventListener("click", () => room.classList.toggle("quiet"));
 
-  pageForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    goTo(parsePage(pageInput.value, work.pageCount) ?? page);
-    pageInput.blur();
+  // Not every step of a drag: each would start loading pages nobody looks at.
+  slider.addEventListener("input", () => {
+    const target = Number(slider.value);
+    showNumber(target);
+    clearTimeout(sliding);
+    sliding = setTimeout(() => goTo(target), SLIDER_DELAY);
   });
-  pageInput.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      pageInput.blur();
-    }
-  });
-  pageInput.addEventListener("focus", () => pageInput.select());
-  pageInput.addEventListener("blur", () => {
-    pageInput.value = String(page);
+  slider.addEventListener("change", () => goTo(Number(slider.value)));
+
+  fullscreenButton.hidden = !document.fullscreenEnabled;
+  document.addEventListener("fullscreenchange", () => {
+    const text = document.fullscreenElement ? "全画面をやめる" : "全画面にする";
+    fullscreenButton.title = `${text}（F）`;
+    fullscreenButton.setAttribute("aria-label", text);
   });
 
   listLink.addEventListener("click", (event) => {
