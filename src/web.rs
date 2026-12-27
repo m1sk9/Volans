@@ -71,7 +71,7 @@ pub fn router(library: Arc<Library>, port: u16) -> Router {
         .route("/static/{name}", get(own_asset))
         .route("/static/pdfjs/{*name}", get(pdfjs_asset))
         .route("/favicon.ico", get(StatusCode::NO_CONTENT))
-        .route("/healthz", get(StatusCode::NO_CONTENT))
+        .route("/healthz", get(StatusCode::OK))
         .with_state(library)
         .layer(middleware::from_fn_with_state(port, only_this_machine))
         .layer(middleware::from_fn(log_and_harden))
