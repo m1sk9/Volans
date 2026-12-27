@@ -7,18 +7,20 @@ PDF の表示に使う [pdf.js](https://github.com/mozilla/pdf.js) です．npm 
 | 版 | 6.5.438（2026-11-01 公開） |
 | 取得元 | <https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz> |
 | SHA-256 | `7461aefcd27c4ef0dd76f9ca5760f09466eb6b3f934432670c12132e7b3d6faa` |
-| 容量 | 201 ファイル，4,767,289 バイト |
+| 容量 | 196 ファイル，4,171,411 バイト |
 | ライセンス | 本体は Apache-2.0．同梱物ごとのものは「ライセンス」の節にあります |
 
 | ファイル | 用途 |
 |---|---|
 | `pdf.min.mjs`，`pdf.worker.min.mjs` | 本体．対応するブラウザが広い legacy 版 |
 | `cmaps/` | 日本語などの文字コードの対応表 |
-| `standard_fonts/` | 埋め込まれていない標準フォントの代わり |
+| `standard_fonts/` | 埋め込まれていない Symbol と ZapfDingbats の代わり．ほかの標準フォントは端末のものを使う |
 | `wasm/` | JPEG 2000，JBIG2，ICC プロファイルの復号器 |
 | `iccs/` | CMYK の変換表 |
 
 PDF の中のスクリプトを動かす `pdf.sandbox.*` と `quickjs-eval.*` は，意図して入れていません．更新のときも入れないでください．
+
+Helvetica と Arial の代わりになる Liberation Sans（`standard_fonts/LiberationSans-*.ttf`）も入れていません．GPL-2.0 が適用され，実行ファイルに埋め込んで配ると，フォントのソースの提供などの条件が付くためです．代わりの書体が端末にないときは，pdf.js がこのファイルを求めて 404 になりますが，文字はブラウザの既定のサンセリフ体で表示されます．
 
 ## ライセンス
 
@@ -31,12 +33,9 @@ PDF の中のスクリプトを動かす `pdf.sandbox.*` と `quickjs-eval.*` �
 | `cmaps/` | BSD-3-Clause（Adobe） | `cmaps/LICENSE` |
 | `iccs/` | CC0-1.0 | `iccs/LICENSE` |
 | `standard_fonts/Foxit*.pfb` | BSD-3-Clause（PDFium） | `standard_fonts/LICENSE_FOXIT` |
-| `standard_fonts/LiberationSans-*.ttf`（1.07.4） | GPL-2.0 に Red Hat の例外を加えたもの | `standard_fonts/LICENSE_LIBERATION` |
 | `wasm/jbig2*` | PDFium の部分は BSD-3-Clause と Apache-2.0，pdf.js の部分は Apache-2.0 | `wasm/LICENSE_JBIG2`，`wasm/LICENSE_PDFJS_JBIG2` |
 | `wasm/openjpeg*` | BSD-2-Clause | `wasm/LICENSE_OPENJPEG`，`wasm/LICENSE_PDFJS_OPENJPEG` |
 | `wasm/qcms_bg.wasm` | MIT | `wasm/LICENSE_QCMS`，`wasm/LICENSE_PDFJS_QCMS` |
-
-Liberation Sans の例外により，このフォントを埋め込んだ文書は，それだけでは GPL の対象になりません．フォントそのものの配布には GPL-2.0 が適用されます．ビルドした実行ファイルにもこのフォントが入るので，実行ファイルを配るときは，フォントのソースの提供を含めて条件を確かめてください．
 
 `LICENSE_CORE_JS` は npm のパッケージに入っていないため，[core-js の同じ版](https://github.com/zloirock/core-js/blob/v3.51.0/LICENSE) から取りました．
 
@@ -53,7 +52,8 @@ Liberation Sans の例外により，このフォントを埋め込んだ文書�
 
 3. `web/vendor/pdfjs` の中身を，`package/` の次のものに入れ替えます．
    - `LICENSE`，`legacy/build/pdf.min.mjs`，`legacy/build/pdf.worker.min.mjs`
-   - `cmaps/`，`standard_fonts/`，`iccs/`
+   - `cmaps/`，`iccs/`
+   - `standard_fonts/`（`LiberationSans-*.ttf` と `LICENSE_LIBERATION` を除く）
    - `wasm/`（`quickjs-eval.*` と `LICENSE*QUICKJS` を除く）
 4. `web/vendor` でチェックサムを作り直します．`cargo test` が，埋め込んだ中身との一致を確かめます．
 
@@ -62,4 +62,4 @@ Liberation Sans の例外により，このフォントを埋め込んだ文書�
    ```
 
 5. `pdf.min.mjs` の中の `core-js` の版を調べ，変わっていれば `LICENSE_CORE_JS` を同じ版のものに入れ替えます．
-6. この文書の表を直し，日本語，JPEG 2000，パスワード付き，壊れた PDF を開いて確かめます．
+6. この文書の表を直し，日本語，埋め込みのない Helvetica と Arial，JPEG 2000，パスワード付き，壊れた PDF を開いて確かめます．
