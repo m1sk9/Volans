@@ -89,4 +89,13 @@ mod tests {
         assert_eq!(listed, embedded);
         assert!(pdfjs(WORKER).unwrap().is_pdf_worker);
     }
+
+    #[test]
+    fn no_font_under_the_gpl_is_embedded() {
+        assert!(
+            PDFJS
+                .iter()
+                .all(|(name, _)| !name.to_uppercase().contains("LIBERATION"))
+        );
+    }
 }
