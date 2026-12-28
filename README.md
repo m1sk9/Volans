@@ -111,7 +111,7 @@ In the examples, replace `<library>` with the absolute path of your library.
 Set up [Cloudflare Access](#cloudflare-access) first, then replace `<team>` and `<aud-tag>` with your own values.
 
 ```shell
-docker run --rm --init -p 4870:4870 \
+docker run --rm --init -p 127.0.0.1:4870:4870 \
   --mount type=bind,src=<library>,dst=/library,readonly \
   --mount type=volume,src=volans-data,dst=/data \
   --env VOLANS_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com \
@@ -128,7 +128,7 @@ services:
     command: ["--listen", "0.0.0.0:4870"]
     init: true
     ports:
-      - "4870:4870"
+      - "127.0.0.1:4870:4870"
     environment:
       VOLANS_ACCESS_TEAM_DOMAIN: <team>.cloudflareaccess.com
       VOLANS_ACCESS_AUD: <aud-tag>
@@ -142,6 +142,8 @@ volumes:
 ```
 
 Open Volans at the host name of your Access application. A request that reaches the published port without going through Access is answered with 403.
+
+The examples publish the port only on the host itself, for a `cloudflared` running there. Volans speaks plain HTTP, so anybody on the way could read your books and reuse a token until it expires. If `cloudflared` runs on another host, connect the two over an encrypted path, such as a VPN.
 
 ### On a Single Machine
 
