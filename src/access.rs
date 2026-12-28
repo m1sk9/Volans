@@ -210,8 +210,14 @@ impl Access {
 
     pub async fn refresh_every(self: Arc<Self>, period: Duration) {
         loop {
-            self.refresh(None).await;
-            tokio::time::sleep(period).await;
+            // Not always the whole period: a withdrawn key would stay in use for
+            // as long again.
+            let wait = if self.refresh(None).await {
+                period
+            } else {
+                period.min(self.source.min_interval)
+            };
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -221,12 +227,12 @@ impl Access {
     }
 
     /// Downloads the keys, unless that happened a moment ago or, while waiting
-    /// for another download, `wanted` has arrived.
-    async fn refresh(self: &Arc<Self>, wanted: Option<&str>) {
+    /// for another download, `wanted` has arrived. Returns whether it got them.
+    async fn refresh(self: &Arc<Self>, wanted: Option<&str>) -> bool {
         let mut next = self.next_download.clone().lock_owned().await;
         let arrived = wanted.is_some_and(|kid| self.key(kid).is_some());
         if arrived || next.is_some_and(|at| Instant::now() < at) {
-            return;
+            return false;
         }
         let access = self.clone();
         // The lock moves into the work itself: when the browser gives up, the
@@ -237,18 +243,21 @@ impl Access {
             match source.download() {
                 Ok(keys) => {
                     *access.keys.write().unwrap_or_else(PoisonError::into_inner) = keys;
+                    true
                 }
                 Err(error) => {
                     // Not counted from the start: a download that ran into the
                     // time limit would be followed by the next one at once.
                     *next = Some(Instant::now() + source.retry_interval);
                     tracing::warn!(%error, "could not get the Access keys");
+                    false
                 }
             }
         });
-        if work.await.is_err() {
+        work.await.unwrap_or_else(|_| {
             tracing::error!("getting the Access keys panicked");
-        }
+            false
+        })
     }
 }
 

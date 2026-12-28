@@ -228,7 +228,7 @@ Volans needs either both variables or `--no-auth`. It refuses to start with neit
 - Checks every request, including those from 127.0.0.1, and answers 403 without a reason when the check fails; the log has the kind of failure, but nothing from the token
 - Leaves only `/healthz` open, for health checks such as those of Kubernetes; it answers an empty 200
 - Downloads the public keys from your team domain over HTTPS, every hour and when a token names an unknown key, but at most once every 60 seconds, or 5 seconds after a failure
-- Keeps using the keys it has when a download fails, and lets nobody in while it has none
+- Keeps using the keys it has when a download fails, and lets nobody in while it has none; an hourly download that fails or comes too soon after another is tried again within about a minute
 - Allows the clock of the server to be off by up to 30 seconds
 
 ## Development

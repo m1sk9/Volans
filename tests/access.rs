@@ -403,12 +403,39 @@ async fn keys_are_downloaded_again_every_period() {
     let app = App::new(url, Duration::ZERO);
     let period = Duration::from_millis(20);
     let refreshing = tokio::spawn(app.access.clone().refresh_every(period));
+    wait_for_downloads(&server, 3).await;
+    refreshing.abort();
+}
+
+async fn wait_for_downloads(server: &Certs, count: usize) {
     soon(async {
-        while server.downloads() < 3 {
+        while server.downloads() < count {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_failed_or_skipped_refresh_does_not_wait_for_the_next_period() {
+    let interval = Duration::from_millis(200);
+    let (server, url) = serve_certs(String::new()).await;
+    let app = App::new(url, interval);
+    let refreshing = tokio::spawn(app.access.clone().refresh_every(LONG));
+    wait_for_downloads(&server, 1).await;
+    server.set(StatusCode::OK, certs(&[("a", KEY_A)]));
+    wait_for_downloads(&server, 2).await;
+    tokio::time::sleep(interval * 3).await;
+    assert_eq!(server.downloads(), 2);
+    refreshing.abort();
+
+    let (server, url) = serve_certs(certs(&[("a", KEY_A)])).await;
+    let app = App::new(url, interval);
+    assert_eq!(app.open(&valid("a", KEY_A)).await, StatusCode::OK);
+    let refreshing = tokio::spawn(app.access.clone().refresh_every(LONG));
+    tokio::time::sleep(interval / 4).await;
+    assert_eq!(server.downloads(), 1);
+    wait_for_downloads(&server, 2).await;
     refreshing.abort();
 }
 
