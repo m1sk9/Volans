@@ -370,7 +370,7 @@ async fn a_renamed_pdf_resumes_where_it_was() {
     let app = App::new();
     let id = app.add_pdf("old.pdf", &pdf_body());
     let list = text(app.get("/").await).await;
-    assert!(list.contains("<b>old</b><i>PDF</i>") && !list.contains("続きから"));
+    assert!(list.contains("<b>old</b><i>PDF</i>") && !list.contains("Continue reading"));
     app.post(
         &format!("/api/works/{id}/progress"),
         json!({"page": 5, "pageCount": 9}),
@@ -385,7 +385,9 @@ async fn a_renamed_pdf_resumes_where_it_was() {
     app.rescan();
 
     let list = text(app.get("/").await).await;
-    assert!(list.contains("<b>new</b>") && list.contains("続きから") && list.contains("5 / 9"));
+    assert!(
+        list.contains("<b>new</b>") && list.contains("Continue reading") && list.contains("5 / 9")
+    );
     let state = app.get(&format!("/api/works/{id}")).await;
     let state: Value = serde_json::from_slice(&body(state).await).unwrap();
     assert_eq!(state["kind"], "pdf");
@@ -428,18 +430,18 @@ async fn a_search_finds_works_and_pages_in_any_spelling() {
 
     let found = app.search("がらす　a").await;
     assert!(found.contains("<mark>ガラス</mark>の海"));
-    assert!(found.contains("1 件") && !found.contains("ファイル名に"));
+    assert!(found.contains("(1)") && !found.contains("Files matching"));
 
     let found = app.search("wave 海").await;
     assert!(found.contains("#page=2\"") && found.contains("<mark>ＷＡＶＥ</mark>.png"));
-    assert!(!found.contains("作品名・フォルダ名に"));
+    assert!(!found.contains("Books and folders matching"));
 
     assert!(app.search("硝").await.contains(&pdf));
-    assert!(app.search("ない").await.contains("見つかりませんでした"));
+    assert!(app.search("ない").await.contains("No results for"));
 
     fs::rename(&folder, app.root.path().join("作者 A/別の名前")).unwrap();
     app.rescan();
-    assert!(app.search("がらす").await.contains("見つかりませんでした"));
+    assert!(app.search("がらす").await.contains("No results for"));
 }
 
 #[tokio::test]
@@ -636,7 +638,7 @@ async fn a_renamed_work_resumes_under_the_same_url() {
     assert_eq!(app.id(), id);
     assert_eq!(app.state().await["page"], 2);
     let list = text(app.get("/").await).await;
-    assert!(list.contains("renamed") && list.contains("続きから"));
+    assert!(list.contains("renamed") && list.contains("Continue reading"));
     let page = app.get(&format!("/api/works/{id}/pages/2")).await;
     assert_eq!(page.status(), StatusCode::OK);
 }

@@ -40,7 +40,7 @@ export function imageSource(api: string, pageCount: number, wide: number[]): Sou
       const blob = await (await request(`${api}/pages/${page}`, { signal })).blob();
       const url = URL.createObjectURL(blob);
       const image = new Image();
-      image.alt = `${page} ページ`;
+      image.alt = `Page ${page}`;
       image.draggable = false;
       image.src = url;
       try {

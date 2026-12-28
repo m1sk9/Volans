@@ -1,9 +1,9 @@
 {% if works.is_empty() && files.is_empty() %}
-<p class="notice">「{{ query }}」は見つかりませんでした．</p>
+<p class="notice">No results for “{{ query }}”.</p>
 {% endif %}
 {% if !works.is_empty() %}
 <section aria-labelledby="works">
-  <h2 id="works">作品名・フォルダ名に「{{ query }}」　{{ works.len() }} 件</h2>
+  <h2 id="works">Books and folders matching “{{ query }}” ({{ works.len() }})</h2>
   <ul class="hang">
     {% for work in works %}{% include "card.html" %}{% endfor %}
   </ul>
@@ -11,7 +11,7 @@
 {% endif %}
 {% if !files.is_empty() %}
 <section aria-labelledby="files">
-  <h2 id="files">ファイル名に「{{ query }}」　{{ files.len() + files_left_out }} 件</h2>
+  <h2 id="files">Files matching “{{ query }}” ({{ files.len() + files_left_out }})</h2>
   <ul class="files">
     {% for file in files %}
     <li><a href="/works/{{ file.work.id }}#page={{ file.page }}">
@@ -20,13 +20,13 @@
       {%- endif %}
       <span>
         <span class="name">{% let name = &file.name %}{% include "marked.html" %}</span>
-        <span class="sub"><span>{% let name = &file.work.name %}{% include "marked.html" %}</span><span>{{ file.page }} ページ目</span></span>
+        <span class="sub"><span>{% let name = &file.work.name %}{% include "marked.html" %}</span><span>Page {{ file.page }}</span></span>
       </span>
     </a></li>
     {% endfor %}
   </ul>
   {% if files_left_out > 0 %}
-  <p class="notice">ほかに {{ files_left_out }} 件あります．語を足すと絞り込めます．</p>
+  <p class="notice">{{ files_left_out }} more not shown. Add words to narrow the search.</p>
   {% endif %}
 </section>
 {% endif %}

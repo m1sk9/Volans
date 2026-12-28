@@ -58,7 +58,7 @@ async function save(change: Change): Promise<void> {
       keepalive: true,
     });
   } catch (error) {
-    message.textContent = "保存できませんでした．サーバーが動いているか確かめてください．";
+    message.textContent = "Failed to save. Check that the server is running.";
     throw error;
   }
 }
@@ -73,7 +73,7 @@ function toggleFullscreen(): void {
 }
 
 function name(button: HTMLButtonElement, label: string, key: string): void {
-  button.title = `${label}（${key}）`;
+  button.title = `${label} (${key})`;
   button.setAttribute("aria-label", label);
 }
 
@@ -89,7 +89,7 @@ function takeRequestedPage(): number | null {
 function placeholder(page: number): PageView {
   const text = document.createElement("p");
   text.className = "broken";
-  text.textContent = `${page} ページを表示できません．`;
+  text.textContent = `Failed to show page ${page}.`;
   return { element: text, ratio: 0.7, draw: async () => {}, release: () => {} };
 }
 
@@ -120,7 +120,7 @@ function start(work: Work, source: Source, requested: number | null): void {
     spreadButton.hidden = !isLandscape() || pageCount === 1;
     coverButton.hidden = !double || pageCount === 1;
     spreadButton.toggleAttribute("data-on", spread);
-    name(spreadButton, spread ? "1 ページずつにする" : "見開きにする", "S");
+    name(spreadButton, spread ? "Show single pages" : "Show spreads", "S");
     if (double && !surveyed) {
       surveyed = true;
       void survey();
@@ -142,7 +142,7 @@ function start(work: Work, source: Source, requested: number | null): void {
     const text = pages.join("–");
     count.textContent = `${text} / ${pageCount}`;
     slider.value = String(pages[0]);
-    slider.setAttribute("aria-valuetext", `${pageCount} ページ中 ${text} ページ`);
+    slider.setAttribute("aria-valuetext", `${pages.length > 1 ? "Pages" : "Page"} ${text} of ${pageCount}`);
   }
 
   function place(views: PageView[]): void {
@@ -191,7 +191,7 @@ function start(work: Work, source: Source, requested: number | null): void {
     cache.keepOnly([...inReach, ...shownPages]);
     frame.classList.add("loading");
     const patience = setTimeout(() => {
-      message.textContent = "読み込んでいます…";
+      message.textContent = "Loading…";
     }, PATIENCE);
     const views = await prepare(pages, isWanted);
     clearTimeout(patience);
@@ -243,7 +243,7 @@ function start(work: Work, source: Source, requested: number | null): void {
     zoom = value;
     room.classList.toggle("by-width", zoom === "width");
     zoomButton.toggleAttribute("data-on", zoom === "width");
-    name(zoomButton, zoom === "width" ? "全体を表示する" : "幅に合わせる", "Z");
+    name(zoomButton, zoom === "width" ? "Show the whole page" : "Fit the width", "Z");
   }
 
   async function leave(): Promise<void> {
@@ -453,11 +453,11 @@ function listenToPointer(run: (action: Action) => void, isScrolling: () => boole
 
 fullscreenButton.hidden = !document.fullscreenEnabled;
 document.addEventListener("fullscreenchange", () => {
-  name(fullscreenButton, document.fullscreenElement ? "全画面をやめる" : "全画面にする", "F");
+  name(fullscreenButton, document.fullscreenElement ? "Exit full screen" : "Enter full screen", "F");
 });
 
 const patience = setTimeout(() => {
-  message.textContent = "読み込んでいます…";
+  message.textContent = "Loading…";
 }, PATIENCE);
 try {
   const work = (await (await request(api)).json()) as Work;
@@ -473,7 +473,7 @@ try {
   message.textContent =
     error instanceof PdfError
       ? error.message
-      : "作品を開けませんでした．一覧に戻って再スキャンしてください．";
+      : "Failed to open the book. Return to the list and rescan.";
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !document.fullscreenElement) {
       location.assign(listLink.href);

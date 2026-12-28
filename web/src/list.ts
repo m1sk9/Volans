@@ -7,7 +7,7 @@
   const label = (): void => {
     const button = document.getElementById("thumbs");
     if (button) {
-      const text = root.classList.contains("no-thumbs") ? "サムネイルを表示する" : "サムネイルを隠す";
+      const text = root.classList.contains("no-thumbs") ? "Show covers" : "Hide covers";
       button.title = text;
       button.setAttribute("aria-label", text);
     }
@@ -49,7 +49,7 @@
       const title = document.createElement("b");
       title.textContent = image.closest("a")?.querySelector(".name")?.textContent ?? "";
       const note = document.createElement("i");
-      note.textContent = "表紙なし";
+      note.textContent = "No cover";
       paper.append(title, note);
       image.closest(".work")?.classList.remove("is-wide", "is-banner", "is-strip");
       image.replaceWith(paper);
