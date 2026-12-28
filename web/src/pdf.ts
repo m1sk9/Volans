@@ -43,14 +43,14 @@ function explain(error: unknown): PdfError {
   switch (error instanceof Error ? error.name : "") {
     case "PasswordException":
       return new PdfError(
-        "パスワード付きの PDF なので開けません．パスワードを外したファイルに置き換えてください．",
+        "This PDF has a password. Replace it with a copy that has none.",
       );
     case "InvalidPDFException":
-      return new PdfError("PDF が壊れているので開けません．ファイルを入れ直してください．");
+      return new PdfError("This PDF is broken. Replace it with a working copy.");
     case "ResponseException":
-      return new PdfError("PDF を読み込めません．一覧に戻って再スキャンしてください．");
+      return new PdfError("Failed to load the PDF. Return to the list and rescan.");
     default:
-      return new PdfError("PDF を開けませんでした．");
+      return new PdfError("Failed to open the PDF.");
   }
 }
 
@@ -144,7 +144,7 @@ class PdfPageView implements PageView {
     this.#letGo = letGo;
     this.ratio = ratio;
     this.element.role = "img";
-    this.element.ariaLabel = `${number} ページ`;
+    this.element.ariaLabel = `Page ${number}`;
   }
 
   draw(box: Box): Promise<void> {

@@ -28,8 +28,6 @@ docker pull ghcr.io/m1sk9/volans:v0.1.0
 - **Lightweight**: Volans is a single Rust binary with its pages built in, and its image is based on [distroless](https://github.com/GoogleContainerTools/distroless).
 - **OSS**: Volans is open-source and licensed under the Apache License 2.0.
 
-The interface is in Japanese.
-
 ### Library
 
 A folder that directly contains images is one book, and so is a PDF file. Folders are read up to 8 levels deep.

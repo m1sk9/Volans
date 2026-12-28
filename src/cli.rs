@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 
 pub const USAGE: &str =
-    "使い方: volans --library <フォルダ> --data <フォルダ> [--no-auth] [--listen 127.0.0.1:4870]";
+    "usage: volans --library <folder> --data <folder> [--no-auth] [--listen 127.0.0.1:4870]";
 
 pub const TEAM_DOMAIN: &str = "VOLANS_ACCESS_TEAM_DOMAIN";
 pub const AUDIENCE: &str = "VOLANS_ACCESS_AUD";
@@ -38,23 +38,25 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownArgument => f.write_str("知らない引数があります．"),
-            Self::MissingValue(name) => write!(f, "{name} に値がありません．"),
-            Self::MissingOption(name) => write!(f, "{name} を指定してください．"),
+            Self::UnknownArgument => f.write_str("Unknown argument."),
+            Self::MissingValue(name) => write!(f, "{name} needs a value."),
+            Self::MissingOption(name) => write!(f, "{name} is required."),
             Self::InvalidListen => {
-                f.write_str("--listen は 127.0.0.1:4870 の形で指定してください．")
+                f.write_str("--listen must be an address such as 127.0.0.1:4870.")
             }
-            Self::MissingVariable(name) => write!(f, "環境変数 {name} も設定してください．"),
-            Self::InvalidVariable(name) => write!(f, "環境変数 {name} の形式が正しくありません．"),
+            Self::MissingVariable(name) => {
+                write!(f, "Environment variable {name} must also be set.")
+            }
+            Self::InvalidVariable(name) => write!(f, "Environment variable {name} is malformed."),
             Self::NoAuthentication => write!(
                 f,
-                "環境変数 {TEAM_DOMAIN} と {AUDIENCE} を設定してください．この端末の中だけで使う場合は --no-auth を付けてください．",
+                "Set environment variables {TEAM_DOMAIN} and {AUDIENCE}, or pass --no-auth to use Volans only on this machine.",
             ),
             Self::TwoAuthentications => write!(
                 f,
-                "--no-auth と，環境変数 {TEAM_DOMAIN}，{AUDIENCE} は同時に指定できません．",
+                "--no-auth cannot be combined with environment variables {TEAM_DOMAIN} and {AUDIENCE}.",
             ),
-            Self::NotLoopback => f.write_str("--no-auth では 127.0.0.1 以外で待ち受けできません．"),
+            Self::NotLoopback => f.write_str("--no-auth can listen only on 127.0.0.1."),
         }
     }
 }

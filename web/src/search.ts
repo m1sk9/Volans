@@ -54,14 +54,14 @@ async function search(): Promise<void> {
       return;
     }
     const headings = [...page.querySelectorAll("h2, .notice")];
-    display([...page.body.childNodes], headings.map((heading) => heading.textContent).join("　"));
+    display([...page.body.childNodes], headings.map((heading) => heading.textContent).join(" "));
     scrollTo(0, 0);
   } catch {
     if (!signal.aborted) {
       asked = "";
       const notice = document.createElement("p");
       notice.className = "notice";
-      notice.textContent = "検索できませんでした．サーバーが動いているか確かめてください．";
+      notice.textContent = "Failed to search. Check that the server is running.";
       display([notice], notice.textContent);
     }
   }

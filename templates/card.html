@@ -1,17 +1,19 @@
 <li class="work {{ work.shape() }}"><a href="/works/{{ work.id }}">
   {% if let Some(cover) = work.cover %}<img class="art" src="/api/works/{{ work.id }}/thumb" width="{{ cover.width }}" height="{{ cover.height }}" alt="" loading="lazy" decoding="async">
-  {%- else %}<span class="paper" aria-hidden="true"><b>{{ work.title }}</b><i>{% if work.is_pdf %}PDF{% else %}表紙なし{% endif %}</i></span>
+  {%- else %}<span class="paper" aria-hidden="true"><b>{{ work.title }}</b><i>{% if work.is_pdf %}PDF{% else %}No cover{% endif %}</i></span>
   {%- endif %}
   <span class="cap">
     <span class="name">{% let name = &work.name %}{% include "marked.html" %}</span>
     <span class="sub">
       {% if !work.folder.is_empty() %}<span>{% let name = &work.folder %}{% include "marked.html" %}</span>{% endif %}
       <span>
-        {%- if work.finished() %}読了・
-        {%- else if let Some(page) = work.page %}{{ page }}{% if work.page_count.is_some() %} / {% else %} ページまで{% endif %}
-        {%- endif %}
-        {%- if let Some(count) = work.page_count %}{{ count }}{% if work.finished() || work.page.is_none() %} ページ{% endif %}
-        {%- else if work.page.is_none() %}PDF
+        {%- if let Some(count) = work.page_count %}
+          {%- if work.finished() %}Finished · {{ count }} page{{ count|pluralize }}
+          {%- else if let Some(page) = work.page %}{{ page }} / {{ count }}
+          {%- else %}{{ count }} page{{ count|pluralize }}
+          {%- endif %}
+        {%- else if let Some(page) = work.page %}Page {{ page }}
+        {%- else %}PDF
         {%- endif -%}
       </span>
     </span>

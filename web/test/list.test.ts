@@ -72,14 +72,14 @@ test("thumbnails are shown at first, and the choice lasts across visits", () => 
 
   const first = visit(storage);
   assert.equal(first.hiddenBeforeBody, false);
-  assert.equal(first.button.title, "サムネイルを隠す");
+  assert.equal(first.button.title, "Hide covers");
   first.click();
   assert.equal(first.hidden(), true);
 
   const second = visit(storage);
   assert.equal(second.hiddenBeforeBody, true);
-  assert.equal(second.button.title, "サムネイルを表示する");
-  assert.equal(second.button.attributes.get("aria-label"), "サムネイルを表示する");
+  assert.equal(second.button.title, "Show covers");
+  assert.equal(second.button.attributes.get("aria-label"), "Show covers");
   second.click();
 
   assert.equal(visit(storage).hiddenBeforeBody, false);

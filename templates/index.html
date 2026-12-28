@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -14,43 +14,43 @@
   <header class="top">
     <a class="logo" href="/">Volans</a>
     <form class="search" id="search" role="search" method="post" action="/search">
-      <label class="vh" for="q">検索</label>
+      <label class="vh" for="q">Search</label>
       <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-      <input id="q" name="q" type="search" maxlength="200" placeholder="作品名・フォルダ名・ファイル名で検索" title="検索（/）" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <input id="q" name="q" type="search" maxlength="200" placeholder="Book, folder or file name" title="Search (/)" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
     </form>
     <div class="tools">
-      <button type="button" class="tool" id="thumbs" aria-label="サムネイルを隠す" title="サムネイルを隠す">
+      <button type="button" class="tool" id="thumbs" aria-label="Hide covers" title="Hide covers">
         <svg class="icon when-on" aria-hidden="true"><use href="#i-rows"/></svg>
         <svg class="icon when-off" aria-hidden="true"><use href="#i-image"/></svg>
       </button>
       <form method="post" action="/api/rescan">
-        <button class="tool" aria-label="再スキャン" title="再スキャン"><svg class="icon" aria-hidden="true"><use href="#i-rescan"/></svg></button>
+        <button class="tool" aria-label="Rescan" title="Rescan"><svg class="icon" aria-hidden="true"><use href="#i-rescan"/></svg></button>
       </form>
     </div>
   </header>
   <main>
-    <h1 class="vh">一覧</h1>
+    <h1 class="vh">Books</h1>
     <p class="vh" id="found" role="status"></p>
     <div id="results" hidden></div>
     <div id="library">
     {% if summary.deferred > 0 %}
-    <p class="notice">コピー中の可能性があるものを {{ summary.deferred }} 件見送りました．1〜2 分後に自動で確かめ直します．</p>
+    <p class="notice">Skipped {{ summary.deferred }} item{{ summary.deferred|pluralize }} that may still be copying. Volans will check again in 1 to 2 minutes.</p>
     {% endif %}
     {% if summary.issues > 0 %}
-    <p class="notice">取り込めなかったものが {{ summary.issues }} 件あります．<a href="/issues">一覧を見る</a></p>
+    <p class="notice">{{ summary.issues }} item{{ summary.issues|pluralize }} could not be added. <a href="/issues">Show details</a></p>
     {% endif %}
     {% if !resume.is_empty() %}
     <section class="resume" aria-labelledby="resume">
-      <h2 id="resume">続きから</h2>
+      <h2 id="resume">Continue reading</h2>
       <ul>
         {% for work in resume %}{% include "card.html" %}{% endfor %}
       </ul>
     </section>
     {% endif %}
     <section aria-labelledby="all">
-      <h2 id="all">すべての作品</h2>
+      <h2 id="all">All books</h2>
       {% if works.is_empty() %}
-      <p>作品がありません．画像を入れたフォルダか PDF を蔵書フォルダに置いて，再スキャンしてください．</p>
+      <p>No books yet. Put a folder of images or a PDF in your library, then rescan.</p>
       {% else %}
       <ul class="hang">
         {% for work in works %}{% include "card.html" %}{% endfor %}

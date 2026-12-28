@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -12,16 +12,16 @@
   <header class="top">
     <a class="logo" href="/">Volans</a>
     <div class="tools">
-      <a class="tool" href="/" aria-label="一覧へ戻る" title="一覧へ戻る"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></a>
+      <a class="tool" href="/" aria-label="Return to the list" title="Return to the list"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></a>
     </div>
   </header>
   <main>
-    <h1 class="heading">取り込めなかったもの</h1>
+    <h1 class="heading">Items that could not be added</h1>
     {% if issues.is_empty() %}
-    <p>ありません．</p>
+    <p>None.</p>
     {% else %}
     <table>
-      <thead><tr><th scope="col">場所</th><th scope="col">理由</th></tr></thead>
+      <thead><tr><th scope="col">Location</th><th scope="col">Reason</th></tr></thead>
       <tbody>
         {% for issue in issues %}
         <tr><td>{{ issue.path }}</td><td>{{ issue.reason }}</td></tr>

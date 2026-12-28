@@ -1,65 +1,65 @@
 # pdf.js
 
-PDF の表示に使う [pdf.js](https://github.com/mozilla/pdf.js) です．npm に公開されている `pdfjs-dist` から，使うファイルだけを変更せずに置いています．ビルドで実行ファイルに埋め込みます．
+[pdf.js](https://github.com/mozilla/pdf.js) shows the PDFs. Only the files in use are here, unchanged, from the `pdfjs-dist` package on npm. The build embeds them in the executable.
 
-| 項目 | 値 |
+| Item | Value |
 |---|---|
-| 版 | 6.5.438（2026-11-01 公開） |
-| 取得元 | <https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz> |
+| Version | 6.5.438 (published on 2026-11-01) |
+| Source | <https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz> |
 | SHA-256 | `7461aefcd27c4ef0dd76f9ca5760f09466eb6b3f934432670c12132e7b3d6faa` |
-| 容量 | 196 ファイル，4,171,411 バイト |
-| ライセンス | 本体は Apache-2.0．同梱物ごとのものは「ライセンス」の節にあります |
+| Size | 196 files, 4,171,411 bytes |
+| License | Apache-2.0 for pdf.js itself. See [Licenses](#licenses) for each bundled part |
 
-| ファイル | 用途 |
+| File | Purpose |
 |---|---|
-| `pdf.min.mjs`，`pdf.worker.min.mjs` | 本体．対応するブラウザが広い legacy 版 |
-| `cmaps/` | 日本語などの文字コードの対応表 |
-| `standard_fonts/` | 埋め込まれていない Symbol と ZapfDingbats の代わり．ほかの標準フォントは端末のものを使う |
-| `wasm/` | JPEG 2000，JBIG2，ICC プロファイルの復号器 |
-| `iccs/` | CMYK の変換表 |
+| `pdf.min.mjs`, `pdf.worker.min.mjs` | pdf.js itself, in the legacy build, which supports more browsers |
+| `cmaps/` | Character code maps for Japanese and other languages |
+| `standard_fonts/` | Stand-ins for Symbol and ZapfDingbats when they are not embedded. The other standard fonts come from the device |
+| `wasm/` | Decoders for JPEG 2000, JBIG2 and ICC profiles |
+| `iccs/` | Conversion table for CMYK |
 
-PDF の中のスクリプトを動かす `pdf.sandbox.*` と `quickjs-eval.*` は，意図して入れていません．更新のときも入れないでください．
+`pdf.sandbox.*` and `quickjs-eval.*`, which run the scripts in a PDF, are left out on purpose. Leave them out when updating, too.
 
-Helvetica と Arial の代わりになる Liberation Sans（`standard_fonts/LiberationSans-*.ttf`）も入れていません．GPL-2.0 が適用され，実行ファイルに埋め込んで配ると，フォントのソースの提供などの条件が付くためです．代わりの書体が端末にないときは，pdf.js がこのファイルを求めて 404 になりますが，文字はブラウザの既定のサンセリフ体で表示されます．
+Liberation Sans (`standard_fonts/LiberationSans-*.ttf`), the stand-in for Helvetica and Arial, is also left out. It is under GPL-2.0, so distributing it inside the executable would bring conditions such as providing the source of the font. When the device has no substitute, pdf.js requests this file and gets a 404, but the text still appears in the default sans-serif font of the browser.
 
-## ライセンス
+## Licenses
 
-パスは，`LICENSE_CORE_JS` を除いて `pdfjs/` からのものです．
+Paths are relative to `pdfjs/`, except for `LICENSE_CORE_JS`.
 
-| 対象 | ライセンス | 全文 |
+| Part | License | Full text |
 |---|---|---|
-| `pdf.min.mjs`，`pdf.worker.min.mjs` | Apache-2.0 | `LICENSE` |
-| 上の 2 つに含まれる core-js 3.51.0 | MIT | [LICENSE_CORE_JS](LICENSE_CORE_JS) |
-| `cmaps/` | BSD-3-Clause（Adobe） | `cmaps/LICENSE` |
+| `pdf.min.mjs`, `pdf.worker.min.mjs` | Apache-2.0 | `LICENSE` |
+| core-js 3.51.0, included in the two files above | MIT | [LICENSE_CORE_JS](LICENSE_CORE_JS) |
+| `cmaps/` | BSD-3-Clause (Adobe) | `cmaps/LICENSE` |
 | `iccs/` | CC0-1.0 | `iccs/LICENSE` |
-| `standard_fonts/Foxit*.pfb` | BSD-3-Clause（PDFium） | `standard_fonts/LICENSE_FOXIT` |
-| `wasm/jbig2*` | PDFium の部分は BSD-3-Clause と Apache-2.0，pdf.js の部分は Apache-2.0 | `wasm/LICENSE_JBIG2`，`wasm/LICENSE_PDFJS_JBIG2` |
-| `wasm/openjpeg*` | BSD-2-Clause | `wasm/LICENSE_OPENJPEG`，`wasm/LICENSE_PDFJS_OPENJPEG` |
-| `wasm/qcms_bg.wasm` | MIT | `wasm/LICENSE_QCMS`，`wasm/LICENSE_PDFJS_QCMS` |
+| `standard_fonts/Foxit*.pfb` | BSD-3-Clause (PDFium) | `standard_fonts/LICENSE_FOXIT` |
+| `wasm/jbig2*` | BSD-3-Clause and Apache-2.0 for the PDFium part, Apache-2.0 for the pdf.js part | `wasm/LICENSE_JBIG2`, `wasm/LICENSE_PDFJS_JBIG2` |
+| `wasm/openjpeg*` | BSD-2-Clause | `wasm/LICENSE_OPENJPEG`, `wasm/LICENSE_PDFJS_OPENJPEG` |
+| `wasm/qcms_bg.wasm` | MIT | `wasm/LICENSE_QCMS`, `wasm/LICENSE_PDFJS_QCMS` |
 
-`LICENSE_CORE_JS` は npm のパッケージに入っていないため，[core-js の同じ版](https://github.com/zloirock/core-js/blob/v3.51.0/LICENSE) から取りました．
+The npm package does not contain `LICENSE_CORE_JS`, so it was taken from [the same version of core-js](https://github.com/zloirock/core-js/blob/v3.51.0/LICENSE).
 
-## 更新
+## Updating
 
-1. 公開から 7 日以上たった版を選び，`https://registry.npmjs.org/pdfjs-dist/<版>` の `dist.integrity`（sha512）を控えます．
-2. 空のフォルダに取得し，控えた値と一致することを確かめて展開します．
+1. Choose a version published at least 7 days ago, and note `dist.integrity` (sha512) from `https://registry.npmjs.org/pdfjs-dist/<version>`.
+2. Download it into an empty folder, check that it matches the noted value, and extract it.
 
    ```sh
-   curl -fsSLO https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-<版>.tgz
-   openssl dgst -sha512 -binary pdfjs-dist-<版>.tgz | openssl base64 -A
-   tar -xzf pdfjs-dist-<版>.tgz
+   curl -fsSLO https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-<version>.tgz
+   openssl dgst -sha512 -binary pdfjs-dist-<version>.tgz | openssl base64 -A
+   tar -xzf pdfjs-dist-<version>.tgz
    ```
 
-3. `web/vendor/pdfjs` の中身を，`package/` の次のものに入れ替えます．
-   - `LICENSE`，`legacy/build/pdf.min.mjs`，`legacy/build/pdf.worker.min.mjs`
-   - `cmaps/`，`iccs/`
-   - `standard_fonts/`（`LiberationSans-*.ttf` と `LICENSE_LIBERATION` を除く）
-   - `wasm/`（`quickjs-eval.*` と `LICENSE*QUICKJS` を除く）
-4. `web/vendor` でチェックサムを作り直します．`cargo test` が，埋め込んだ中身との一致を確かめます．
+3. Replace the contents of `web/vendor/pdfjs` with the following from `package/`.
+   - `LICENSE`, `legacy/build/pdf.min.mjs`, `legacy/build/pdf.worker.min.mjs`
+   - `cmaps/`, `iccs/`
+   - `standard_fonts/` (without `LiberationSans-*.ttf` and `LICENSE_LIBERATION`)
+   - `wasm/` (without `quickjs-eval.*` and `LICENSE*QUICKJS`)
+4. Make the checksums again in `web/vendor`. `cargo test` checks that they match the embedded files.
 
    ```sh
    find pdfjs -type f | LC_ALL=C sort | xargs shasum -a 256 > pdfjs.sha256
    ```
 
-5. `pdf.min.mjs` の中の `core-js` の版を調べ，変わっていれば `LICENSE_CORE_JS` を同じ版のものに入れ替えます．
-6. この文書の表を直し，日本語，埋め込みのない Helvetica と Arial，JPEG 2000，パスワード付き，壊れた PDF を開いて確かめます．
+5. Look up the version of `core-js` in `pdf.min.mjs`. If it has changed, replace `LICENSE_CORE_JS` with the one of the same version.
+6. Update the tables in this document, then open PDFs with Japanese text, with Helvetica and Arial that are not embedded, with JPEG 2000 images, with a password, and a broken one to check them.

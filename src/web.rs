@@ -194,9 +194,9 @@ struct Failure(StatusCode);
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let message = match self.0 {
-            StatusCode::NOT_FOUND => "見つかりません．",
-            StatusCode::BAD_REQUEST => "リクエストが正しくありません．",
-            _ => "サーバーでエラーが起きました．",
+            StatusCode::NOT_FOUND => "Not found.",
+            StatusCode::BAD_REQUEST => "Bad request.",
+            _ => "Internal server error.",
         };
         (self.0, message).into_response()
     }
@@ -375,13 +375,13 @@ async fn issues(State(library): State<Arc<Library>>) -> Result<Html<String>, Fai
         .map(|issue| IssueRow {
             path: display_name(&issue.path),
             reason: match issue.reason {
-                IssueReason::Empty => "中身が空です",
-                IssueReason::UnsupportedFormat => "対応していない形式です",
-                IssueReason::TooLarge => "ファイルが大きすぎます（上限 128 MiB）",
-                IssueReason::Unreadable => "読み取れません",
-                IssueReason::TooDeep => "フォルダの階層が深すぎます（上限 8 階層）",
+                IssueReason::Empty => "The file is empty",
+                IssueReason::UnsupportedFormat => "The format is not supported",
+                IssueReason::TooLarge => "The file is too large (limit: 128 MiB)",
+                IssueReason::Unreadable => "Failed to read",
+                IssueReason::TooDeep => "The folder is nested too deeply (limit: 8 levels)",
                 IssueReason::OutsideFolder => {
-                    "蔵書フォルダの直下にあります．作品ごとのフォルダに入れてください"
+                    "The image is directly in the library; put it in a folder for its book"
                 }
             },
         })
