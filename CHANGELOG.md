@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/m1sk9/Volans/compare/v0.1.0...v0.2.0) (2026-12-28)
+
+
+### Features
+
+* browse the library by author and return from books to the search results ([#9](https://github.com/m1sk9/Volans/issues/9)) ([2f0ae54](https://github.com/m1sk9/Volans/commit/2f0ae5432c3a720e770ea8a67332796f41fb9939))
+
+
+### Bug Fixes
+
+* keep memory from piling up while making covers ([#10](https://github.com/m1sk9/Volans/issues/10)) ([bc39527](https://github.com/m1sk9/Volans/commit/bc39527fe5ef65a1a561f08f824e8db966b8b240))
+
 ## 0.1.0 (2026-12-28)
 
 
