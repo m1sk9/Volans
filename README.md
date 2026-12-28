@@ -178,6 +178,22 @@ volumes:
 
 Open <http://127.0.0.1:4870>.
 
+### Memory
+
+Give the container 1 GiB. Volans needs little while you read, and the most while it makes covers, which it does once for each book.
+
+| Work                                                                                           | Peak   |
+| ---------------------------------------------------------------------------------------------- | ------ |
+| Reading images of 1 to 12 MB, 6 pages at once                                                  | 40 MB  |
+| Making 400 covers of 3 to 18 million pixels, requested 48 at once, while scanning and listing  | 200 MB |
+| Making the cover of a progressive JPEG of 80 million pixels without chroma subsampling (4:4:4) | 730 MB |
+
+These were measured with made-up books in a Linux container with 4 CPUs and a limit of 1 GiB, and do not include the file cache of the system.
+
+- The last row is one picture alone. A file near the limit of 128 MiB adds up to 256 MiB to it, and pages being read at the same time add their own size, so such pictures can need more than 1 GiB
+- An ordinary (baseline) JPEG of the same size takes about 280 MB
+- Covers of more than 7 million pixels are made fewer at a time, and those of more than 21 million one at a time
+
 ### Running from Source
 
 You need stable Rust 1.89 or later, a C compiler, which builds the bundled SQLite and cryptography libraries, and the TypeScript 7 executable pinned in `mise.toml`. Node.js and npm are not needed.
