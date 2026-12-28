@@ -4,9 +4,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+use volans::access::REFRESH_INTERVAL;
 use volans::cli::{self, Options};
 use volans::library::{Library, Summary};
-use volans::web;
+use volans::web::{self, Guard};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const SCAN_INTERVAL: Duration = Duration::from_secs(600);
@@ -14,7 +15,7 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(600);
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt().with_target(false).init();
-    let options = match cli::parse(std::env::args_os().skip(1)) {
+    let options = match cli::parse(std::env::args_os().skip(1), std::env::var_os) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}\n{}", cli::USAGE);
@@ -40,11 +41,23 @@ async fn run(options: Options) -> Result<(), String> {
         .await
         .map_err(|error| format!("{} で待ち受けできません（{error}）．", options.listen))?;
     tokio::spawn(rescan_periodically(library.clone()));
-    println!(
-        "http://{} を開いてください．終了は Ctrl+C です．",
-        options.listen
-    );
-    axum::serve(listener, web::router(library, options.listen.port()))
+    let guard = Guard::new(&options);
+    match &guard {
+        Guard::Access(access) => {
+            tokio::spawn(access.clone().refresh_every(REFRESH_INTERVAL));
+            println!(
+                "{} で待ち受けています．Cloudflare Access を通して開いてください．終了は Ctrl+C です．",
+                options.listen
+            );
+        }
+        Guard::ThisMachine { .. } => {
+            println!(
+                "http://{} を開いてください．終了は Ctrl+C です．",
+                options.listen
+            );
+        }
+    }
+    axum::serve(listener, web::router(library, guard))
         .await
         .map_err(|error| error.to_string())
 }

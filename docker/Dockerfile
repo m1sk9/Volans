@@ -26,7 +26,7 @@ RUN mkdir -p /licenses/crates \
     && find . -path ./target -prune -o -type f \( -name 'LICENSE*' -o -name 'NOTICE*' \) -print \
         | tar -cf - -T - | tar -xf - -C /licenses \
     && cd "$CARGO_HOME"/registry/src/*/ \
-    && find . -mindepth 2 -maxdepth 2 -type f \
+    && find . -mindepth 2 -type f \
         \( -iname 'LICEN[CS]E*' -o -iname 'COPYING*' -o -iname 'NOTICE*' -o -iname 'UNLICENSE*' \) -print \
         | tar -cf - -T - | tar -xf - -C /licenses/crates
 

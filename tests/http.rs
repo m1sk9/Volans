@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use volans::library::Library;
 use volans::scan::SETTLE_TIME;
-use volans::web;
+use volans::web::{self, Guard};
 
 const PORT: u16 = 4870;
 const FOLDER: &str = "<s>&book";
@@ -37,7 +37,7 @@ impl App {
         let root_path = fs::canonicalize(root.path()).unwrap();
         let library = Arc::new(Library::open(root_path, data.path()).unwrap());
         let app = Self {
-            router: web::router(library.clone(), PORT),
+            router: web::router(library.clone(), Guard::ThisMachine { port: PORT }),
             root,
             data,
             library,
@@ -673,6 +673,22 @@ async fn requests_from_other_sites_are_refused() {
             .body(Body::empty())
             .unwrap();
         assert_eq!(app.send(request).await.status(), status);
+    }
+}
+
+#[tokio::test]
+async fn requests_from_a_cloudflare_tunnel_are_refused_without_authentication() {
+    let app = App::new();
+    assert_eq!(app.get("/").await.status(), StatusCode::OK);
+    for name in ["Cf-Ray", "Cf-Connecting-Ip", "Cf-Access-Jwt-Assertion"] {
+        for (path, value) in [("/", "a"), ("/", ""), ("/healthz", "a")] {
+            let request = request(Method::GET, path)
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap();
+            let status = app.send(request).await.status();
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name} {path}");
+        }
     }
 }
 

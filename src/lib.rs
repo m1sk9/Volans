@@ -1,3 +1,4 @@
+pub mod access;
 mod assets;
 pub mod cli;
 pub mod library;

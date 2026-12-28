@@ -1,4 +1,6 @@
+use crate::access::{self, Access, Source};
 use crate::assets::{self, Asset};
+use crate::cli::Options;
 use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
 use crate::natural::{NaturalKey, display_name};
 use crate::scan::IssueReason;
@@ -52,7 +54,35 @@ const SECURITY_HEADERS: [(HeaderName, HeaderValue); 5] = [
     ),
 ];
 
-pub fn router(library: Arc<Library>, port: u16) -> Router {
+const HEALTH: &str = "/healthz";
+
+/// Who may use the app.
+#[derive(Clone)]
+pub enum Guard {
+    ThisMachine { port: u16 },
+    Access(Arc<Access>),
+}
+
+impl Guard {
+    pub fn new(options: &Options) -> Self {
+        match &options.access {
+            Some(settings) => Self::Access(Arc::new(Access::new(settings, Source::of(settings)))),
+            None => Self::ThisMachine {
+                port: options.listen.port(),
+            },
+        }
+    }
+}
+
+/// The guard wraps the finished routes, including the answer for unknown paths,
+/// so a route added to `routes` cannot be left open.
+pub fn router(library: Arc<Library>, guard: Guard) -> Router {
+    routes(library)
+        .layer(middleware::from_fn_with_state(guard, only_the_allowed))
+        .layer(middleware::from_fn(log_and_harden))
+}
+
+fn routes(library: Arc<Library>) -> Router {
     let shares = Arc::new(Semaphore::new(THUMBNAIL_SHARES as usize));
     Router::new()
         .route("/", get(index))
@@ -71,10 +101,8 @@ pub fn router(library: Arc<Library>, port: u16) -> Router {
         .route("/static/{name}", get(own_asset))
         .route("/static/pdfjs/{*name}", get(pdfjs_asset))
         .route("/favicon.ico", get(StatusCode::NO_CONTENT))
-        .route("/healthz", get(StatusCode::NO_CONTENT))
+        .route(HEALTH, get(StatusCode::OK))
         .with_state(library)
-        .layer(middleware::from_fn_with_state(port, only_this_machine))
-        .layer(middleware::from_fn(log_and_harden))
 }
 
 async fn log_and_harden(request: Request, next: Next) -> Response {
@@ -97,22 +125,64 @@ async fn log_and_harden(request: Request, next: Next) -> Response {
     response
 }
 
-/// Without authentication, a web page elsewhere could read the library by
-/// pointing its own host name at 127.0.0.1, or post to it across sites.
-async fn only_this_machine(State(port): State<u16>, request: Request, next: Next) -> Response {
-    let headers = request.headers();
-    let host = text(headers, &header::HOST);
-    let known_host = ["127.0.0.1", "localhost"]
-        .iter()
-        .any(|name| host == Some(&format!("{name}:{port}")));
-    // Not `Origin`: `no-referrer` turns it into `null` for our own forms.
-    let cross_site = request.method() == Method::POST
-        && text(headers, &HeaderName::from_static("sec-fetch-site"))
-            .is_some_and(|site| site != "same-origin" && site != "none");
-    if !known_host || cross_site {
+async fn only_the_allowed(State(guard): State<Guard>, request: Request, next: Next) -> Response {
+    let allowed = match &guard {
+        Guard::ThisMachine { port } => {
+            is_known_host(request.headers(), *port) && !came_through_cloudflare(request.headers())
+        }
+        // Not checking the host here: a page that points its own name at this
+        // server gets no token, and a health check comes with a bare address.
+        Guard::Access(access) => {
+            is_health_check(&request) || has_token(access, request.headers()).await
+        }
+    };
+    if !allowed || is_cross_site_post(&request) {
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(request).await
+}
+
+/// Without authentication, a web page elsewhere could read the library by
+/// pointing its own host name at 127.0.0.1.
+fn is_known_host(headers: &HeaderMap, port: u16) -> bool {
+    let host = text(headers, &header::HOST);
+    ["127.0.0.1", "localhost"]
+        .iter()
+        .any(|name| host == Some(&format!("{name}:{port}")))
+}
+
+/// A tunnel on this machine can rewrite the host to the one expected here, so
+/// the host alone does not show that the request started on this machine.
+fn came_through_cloudflare(headers: &HeaderMap) -> bool {
+    ["cf-ray", "cf-connecting-ip", access::HEADER]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
+fn is_health_check(request: &Request) -> bool {
+    let route = request.extensions().get::<MatchedPath>();
+    route.is_some_and(|path| path.as_str() == HEALTH)
+}
+
+async fn has_token(access: &Arc<Access>, headers: &HeaderMap) -> bool {
+    let checked = match headers.get(access::HEADER) {
+        Some(token) => access.check(token.as_bytes()).await,
+        None => Err("no token"),
+    };
+    if let Err(reason) = checked {
+        tracing::warn!(reason, "refused by the Access check");
+    }
+    checked.is_ok()
+}
+
+/// A page elsewhere could post with the cookies of the browser. Access does not
+/// prevent this: it turns its own cookie into a token.
+fn is_cross_site_post(request: &Request) -> bool {
+    // Not `Origin`: `no-referrer` turns it into `null` for our own forms.
+    let site = HeaderName::from_static("sec-fetch-site");
+    request.method() == Method::POST
+        && text(request.headers(), &site)
+            .is_some_and(|site| site != "same-origin" && site != "none")
 }
 
 fn text<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
