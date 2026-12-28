@@ -1,5 +1,6 @@
 pub mod access;
 mod assets;
+pub mod author;
 pub mod cli;
 pub mod library;
 pub mod media;

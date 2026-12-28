@@ -1,14 +1,15 @@
 use crate::access::{self, Access, Source};
 use crate::assets::{self, Asset};
+use crate::author::{self, Author};
 use crate::cli::Options;
 use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
-use crate::natural::{NaturalKey, display_name};
+use crate::natural::display_name;
 use crate::scan::IssueReason;
 use crate::search;
 use crate::store::{Change, Entry, Update};
 use crate::thumb::Size;
 use askama::Template;
-use axum::extract::{MatchedPath, Path, Request, State};
+use axum::extract::{MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -86,6 +87,8 @@ fn routes(library: Arc<Library>) -> Router {
     let shares = Arc::new(Semaphore::new(THUMBNAIL_SHARES as usize));
     Router::new()
         .route("/", get(index))
+        .route("/authors", get(authors))
+        .route("/authors/{id}", get(author))
         .route("/issues", get(issues))
         .route("/search", post(search))
         .route("/works/{id}", get(reader))
@@ -226,44 +229,77 @@ fn render(template: &impl Template) -> Result<Html<String>, Failure> {
     template.render().map(Html).map_err(|_| INTERNAL)
 }
 
+fn shape(cover: Option<Size>) -> &'static str {
+    match cover {
+        Some(Size { width, height }) if width / 3 >= height => "is-wide is-banner",
+        Some(Size { width, height }) if width > height => "is-wide",
+        Some(Size { width, height }) if height / 3 >= width => "is-strip",
+        _ => "",
+    }
+}
+
 /// A name in parts, each with whether it matches the search.
 type Marked = Vec<(String, bool)>;
+
+/// The list a card is on, for the way back from the reader.
+enum Origin {
+    Books,
+    Author(String),
+}
 
 struct Card {
     id: String,
     title: String,
     name: Marked,
+    /// The ID and the name, unless the card is on the page of the author.
+    author: Option<(String, Marked)>,
+    /// The folders around the work, without the author if it has one here.
     folder: Marked,
     is_pdf: bool,
     page_count: Option<u32>,
     page: Option<u32>,
     cover: Option<Size>,
+    from: Origin,
 }
 
 impl Card {
-    fn new(entry: &Entry, terms: &[String]) -> Self {
-        let folder = match entry.path.iter().rposition(|&byte| byte == b'/') {
-            Some(end) => display_name(&entry.path[..end]).replace('/', " / "),
-            None => String::new(),
+    fn new(library: &Library, entry: &Entry, from: Origin, terms: &[String]) -> Self {
+        let mut folder = match entry.path.iter().rposition(|&byte| byte == b'/') {
+            Some(end) => &entry.path[..end],
+            None => &[],
         };
+        let mut author = None;
+        if !matches!(from, Origin::Author(_))
+            && let Some(name) = author::name(&entry.path, entry.is_pdf)
+        {
+            let id = library.author_id(&entry.path, entry.is_pdf);
+            author = Some((id, search::mark(&display_name(name), terms)));
+            // Empty too when the folder of the author is itself the work.
+            folder = folder.get(name.len() + 1..).unwrap_or_default();
+        }
+        let folder = display_name(folder).replace('/', " / ");
         Self {
             id: entry.id.clone(),
             title: entry.title.clone(),
             name: search::mark(&entry.title, terms),
+            author,
             folder: search::mark(&folder, terms),
             is_pdf: entry.is_pdf,
             page_count: entry.page_count,
             page: entry.progress.map(|progress| progress.page),
             cover: entry.cover,
+            from,
         }
     }
 
     fn shape(&self) -> &'static str {
-        match self.cover {
-            Some(Size { width, height }) if width / 3 >= height => "is-wide is-banner",
-            Some(Size { width, height }) if width > height => "is-wide",
-            Some(Size { width, height }) if height / 3 >= width => "is-strip",
-            _ => "",
+        shape(self.cover)
+    }
+
+    fn from(&self) -> String {
+        match &self.from {
+            Origin::Books => String::new(),
+            Origin::Author(id) => format!("?author={id}"),
         }
     }
 
@@ -272,22 +308,49 @@ impl Card {
     }
 }
 
+/// What the switch above a list has selected.
+#[derive(PartialEq, Eq)]
+enum Tab {
+    Books,
+    Authors,
+    Author(String),
+}
+
+impl Tab {
+    fn is_books(&self) -> bool {
+        *self == Self::Books
+    }
+
+    fn is_authors(&self) -> bool {
+        *self == Self::Authors
+    }
+
+    /// Rescans and comes back; see `RescanFrom`.
+    fn rescan(&self) -> String {
+        match self {
+            Self::Books => "/api/rescan".to_owned(),
+            Self::Authors => "/api/rescan?author=".to_owned(),
+            Self::Author(id) => format!("/api/rescan?author={id}"),
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "index.html")]
 struct IndexTemplate {
+    tab: Tab,
     resume: Vec<Card>,
     works: Vec<Card>,
     summary: library::Summary,
 }
 
 async fn index(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
-    let (mut entries, summary) = blocking(library, |library| {
-        Ok((library.store().entries()?, library.summary()))
+    let (mut entries, summary) = blocking(library.clone(), |library| {
+        Ok((library.works()?, library.summary()))
     })
     .await?;
-    entries
-        .sort_by_cached_key(|entry| (NaturalKey::new(entry.title.as_bytes()), entry.path.clone()));
-    let works = entries.iter().map(|entry| Card::new(entry, &[])).collect();
+    let card = |entry: &Entry| Card::new(&library, entry, Origin::Books, &[]);
+    let works = entries.iter().map(card).collect();
     entries.retain(|entry| {
         entry
             .progress
@@ -296,9 +359,87 @@ async fn index(State(library): State<Arc<Library>>) -> Result<Html<String>, Fail
     entries
         .sort_by_key(|entry| std::cmp::Reverse(entry.progress.map(|progress| progress.updated_at)));
     render(&IndexTemplate {
-        resume: entries.iter().map(|entry| Card::new(entry, &[])).collect(),
+        tab: Tab::Books,
+        resume: entries.iter().map(card).collect(),
         works,
         summary,
+    })
+}
+
+struct AuthorCard {
+    id: String,
+    name: String,
+    works: usize,
+    /// The ID of a work, and the size of its cover.
+    cover: Option<(String, Size)>,
+}
+
+impl AuthorCard {
+    fn new(author: &Author) -> Self {
+        Self {
+            id: author.id.clone(),
+            name: author_name(author),
+            works: author.works.len(),
+            cover: author
+                .works
+                .iter()
+                .find_map(|work| Some((work.id.clone(), work.cover?))),
+        }
+    }
+
+    fn shape(&self) -> &'static str {
+        shape(self.cover.as_ref().map(|(_, size)| *size))
+    }
+}
+
+fn author_name(author: &Author) -> String {
+    match &author.name {
+        Some(name) => display_name(name),
+        None => "No author".to_owned(),
+    }
+}
+
+fn author_url(id: &str) -> String {
+    format!("/authors/{id}")
+}
+
+#[derive(Template)]
+#[template(path = "authors.html")]
+struct AuthorsTemplate {
+    tab: Tab,
+    authors: Vec<AuthorCard>,
+}
+
+async fn authors(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
+    let authors = blocking(library, Library::authors).await?;
+    render(&AuthorsTemplate {
+        tab: Tab::Authors,
+        authors: authors.iter().map(AuthorCard::new).collect(),
+    })
+}
+
+#[derive(Template)]
+#[template(path = "author.html")]
+struct AuthorTemplate {
+    tab: Tab,
+    name: String,
+    works: Vec<Card>,
+}
+
+async fn author(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<String>,
+) -> Result<Html<String>, Failure> {
+    let authors = blocking(library.clone(), Library::authors).await?;
+    let author = authors
+        .into_iter()
+        .find(|author| author.id == id)
+        .ok_or(NOT_FOUND)?;
+    let card = |entry| Card::new(&library, entry, Origin::Author(author.id.clone()), &[]);
+    render(&AuthorTemplate {
+        name: author_name(&author),
+        works: author.works.iter().map(card).collect(),
+        tab: Tab::Author(author.id.clone()),
     })
 }
 
@@ -329,7 +470,7 @@ async fn search(
     Form(SearchBody { q }): Form<SearchBody>,
 ) -> Result<Html<String>, Failure> {
     let terms = search::terms(&q);
-    let (terms, hits, entries) = blocking(library, |library| {
+    let (terms, hits, entries) = blocking(library.clone(), |library| {
         let hits = library.search(&terms)?;
         Ok((terms, hits, library.store().entries()?))
     })
@@ -338,7 +479,10 @@ async fn search(
         .iter()
         .map(|entry| (entry.id.as_str(), entry))
         .collect();
-    let card = |id: &String| Some(Card::new(entries.get(id.as_str())?, &terms));
+    let card = |id: &String| {
+        let entry = entries.get(id.as_str())?;
+        Some(Card::new(&library, entry, Origin::Books, &terms))
+    };
     render(&SearchTemplate {
         query: q.trim().chars().take(search::MAX_QUERY).collect(),
         works: hits.works.iter().filter_map(card).collect(),
@@ -394,21 +538,38 @@ async fn issues(State(library): State<Arc<Library>>) -> Result<Html<String>, Fai
 struct ReaderTemplate {
     id: String,
     title: String,
+    /// Where the reader returns to.
+    list: String,
+}
+
+#[derive(Deserialize)]
+struct ReaderFrom {
+    author: Option<String>,
 }
 
 async fn reader(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
+    Query(from): Query<ReaderFrom>,
 ) -> Result<Html<String>, Failure> {
-    let (id, details) = blocking(library, |library| {
+    let (id, details, author) = blocking(library, |library| {
         let details = library.store().details(&id)?;
-        Ok((id, details))
+        let author = details
+            .as_ref()
+            .map(|details| library.author_id(&details.path, details.is_pdf));
+        Ok((id, details, author))
     })
     .await?;
     let details = details.ok_or(NOT_FOUND)?;
+    // The work may have moved to another author since the link was made.
+    let list = match author {
+        Some(author) if from.author.as_ref() == Some(&author) => author_url(&author),
+        _ => "/".to_owned(),
+    };
     render(&ReaderTemplate {
         id,
         title: details.title,
+        list,
     })
 }
 
@@ -547,9 +708,28 @@ async fn save(
     }
 }
 
-async fn rescan(State(library): State<Arc<Library>>) -> Result<Redirect, Failure> {
-    blocking(library, Library::rescan).await?;
-    Ok(Redirect::to("/"))
+#[derive(Deserialize)]
+struct RescanFrom {
+    /// Empty on the page of all authors.
+    author: Option<String>,
+}
+
+async fn rescan(
+    State(library): State<Arc<Library>>,
+    Query(from): Query<RescanFrom>,
+) -> Result<Redirect, Failure> {
+    let list = blocking(library, |library| {
+        library.rescan()?;
+        let Some(id) = from.author else {
+            return Ok("/".to_owned());
+        };
+        // Renaming the folder of an author changes the ID.
+        let authors = library.authors()?;
+        let author = authors.iter().find(|author| author.id == id);
+        Ok(author.map_or_else(|| "/authors".to_owned(), |author| author_url(&author.id)))
+    })
+    .await?;
+    Ok(Redirect::to(&list))
 }
 
 async fn own_asset(Path(name): Path<String>) -> Result<Response, Failure> {

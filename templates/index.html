@@ -1,38 +1,6 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Volans</title>
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/list.js"></script>
-  <script type="module" src="/static/search.js"></script>
-</head>
-<body>
-{% include "icons.html" %}
-<div class="wall">
-  <header class="top">
-    <a class="logo" href="/">Volans</a>
-    <form class="search" id="search" role="search" method="post" action="/search">
-      <label class="vh" for="q">Search</label>
-      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-      <input id="q" name="q" type="search" maxlength="200" placeholder="Book, folder or file name" title="Search (/)" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-    </form>
-    <div class="tools">
-      <button type="button" class="tool" id="thumbs" aria-label="Hide covers" title="Hide covers">
-        <svg class="icon when-on" aria-hidden="true"><use href="#i-rows"/></svg>
-        <svg class="icon when-off" aria-hidden="true"><use href="#i-image"/></svg>
-      </button>
-      <form method="post" action="/api/rescan">
-        <button class="tool" aria-label="Rescan" title="Rescan"><svg class="icon" aria-hidden="true"><use href="#i-rescan"/></svg></button>
-      </form>
-    </div>
-  </header>
-  <main>
-    <h1 class="vh">Books</h1>
-    <p class="vh" id="found" role="status"></p>
-    <div id="results" hidden></div>
-    <div id="library">
+{% extends "list.html" %}
+{% block heading %}Books{% endblock %}
+{% block content %}
     {% if summary.deferred > 0 %}
     <p class="notice">Skipped {{ summary.deferred }} item{{ summary.deferred|pluralize }} that may still be copying. Volans will check again in 1 to 2 minutes.</p>
     {% endif %}
@@ -57,8 +25,4 @@
       </ul>
       {% endif %}
     </section>
-    </div>
-  </main>
-</div>
-</body>
-</html>
+{% endblock %}

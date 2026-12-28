@@ -14,15 +14,15 @@
   <h2 id="files">Files matching “{{ query }}” ({{ files.len() + files_left_out }})</h2>
   <ul class="files">
     {% for file in files %}
-    <li><a href="/works/{{ file.work.id }}#page={{ file.page }}">
+    <li><div class="item">
       {% if let Some(cover) = file.work.cover %}<img class="art" src="/api/works/{{ file.work.id }}/thumb" width="{{ cover.width }}" height="{{ cover.height }}" alt="" loading="lazy" decoding="async">
       {%- else %}<span class="paper" aria-hidden="true"></span>
       {%- endif %}
       <span>
-        <span class="name">{% let name = &file.name %}{% include "marked.html" %}</span>
-        <span class="sub"><span>{% let name = &file.work.name %}{% include "marked.html" %}</span><span>Page {{ file.page }}</span></span>
+        <span class="name"><a class="open" href="/works/{{ file.work.id }}{{ file.work.from() }}#page={{ file.page }}">{% let name = &file.name %}{% include "marked.html" %}</a></span>
+        <span class="sub"><span>{% let name = &file.work.name %}{% include "marked.html" %}</span>{% let work = &file.work %}{% include "folder.html" %}<span>Page {{ file.page }}</span></span>
       </span>
-    </a></li>
+    </div></li>
     {% endfor %}
   </ul>
   {% if files_left_out > 0 %}
