@@ -4,12 +4,12 @@ use crate::natural::NaturalKey;
 use crate::scan::{self, Page, Scan};
 use crate::search::{self, Hits};
 use crate::store::{self, Entry, Store};
-use crate::thumb;
+use crate::thumb::{self, Size};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, Read, Seek};
+use std::io::{self, Cursor, Read, Seek};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
@@ -182,14 +182,17 @@ impl Library {
             // is not tried again each time the list is shown.
             Ok(body) if body.is_empty() => Ok(Thumbnail::Unavailable),
             Ok(body) => Ok(Thumbnail::Ready(body)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(Thumbnail::Absent(shares(size.pixels(), page.size)))
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Thumbnail::Absent(shares(
+                size.pixels(),
+                page.size.unsigned_abs(),
+            ))),
             Err(error) => Err(error.into()),
         }
     }
 
-    pub fn make_thumbnail(&self, id: &str) -> Result<Thumbnail, Error> {
+    /// `Absent` when the cover needs more than the `granted` shares, because it was
+    /// replaced since the scan. Ask again with as many shares as it says.
+    pub fn make_thumbnail(&self, id: &str, granted: u32) -> Result<Thumbnail, Error> {
         // Another request may have made it while this one was waiting.
         let found = self.thumbnail(id)?;
         if !matches!(found, Thumbnail::Absent(_)) {
@@ -200,9 +203,21 @@ impl Library {
         };
         // Nothing is recorded here: the file is missing or being replaced, and
         // the next scan will notice.
-        let Some((kind, original)) = self.read_page(id, 1)? else {
+        let Some((kind, file)) = self.open_page(id, 1)? else {
             return Ok(Thumbnail::Unavailable);
         };
+        let needed = shares(0, file.metadata()?.len());
+        if needed > granted {
+            return Ok(Thumbnail::Absent(needed));
+        }
+        let Some(original) = read_image(file)? else {
+            return Ok(Thumbnail::Unavailable);
+        };
+        let pixels = thumb::measure(kind, Cursor::new(&original)).map_or(0, Size::pixels);
+        let needed = shares(pixels, original.len() as u64);
+        if needed > granted {
+            return Ok(Thumbnail::Absent(needed));
+        }
         let body = thumb::render(kind, &original);
         if body.is_none() {
             tracing::warn!("a cover could not be decoded");
@@ -249,6 +264,13 @@ impl Library {
     }
 
     pub fn read_page(&self, id: &str, number: u32) -> Result<Option<(ImageKind, Vec<u8>)>, Error> {
+        let Some((kind, file)) = self.open_page(id, number)? else {
+            return Ok(None);
+        };
+        Ok(read_image(file)?.map(|body| (kind, body)))
+    }
+
+    fn open_page(&self, id: &str, number: u32) -> Result<Option<(ImageKind, File)>, Error> {
         let Some(page) = self.store().page(id, number)? else {
             return Ok(None);
         };
@@ -262,14 +284,16 @@ impl Library {
             return Ok(None);
         }
         file.rewind()?;
-        let mut body = Vec::new();
-        file.take(media::MAX_IMAGE_BYTES + 1)
-            .read_to_end(&mut body)?;
-        if body.len() as u64 > media::MAX_IMAGE_BYTES {
-            return Ok(None);
-        }
-        Ok(Some((page.kind, body)))
+        Ok(Some((page.kind, file)))
     }
+}
+
+/// `None` when the file has grown over the limit since the scan.
+fn read_image(file: File) -> io::Result<Option<Vec<u8>>> {
+    let mut body = Vec::new();
+    file.take(media::MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut body)?;
+    Ok((body.len() as u64 <= media::MAX_IMAGE_BYTES).then_some(body))
 }
 
 /// The name changes with the cover, so an outdated thumbnail is never shown.
@@ -316,11 +340,9 @@ fn is_ours(name: &str) -> bool {
     }
 }
 
-fn shares(pixels: u64, bytes: i64) -> u32 {
+fn shares(pixels: u64, bytes: u64) -> u32 {
     let by_pixels = pixels.div_ceil(PIXELS_PER_SHARE);
-    let by_bytes = bytes
-        .unsigned_abs()
-        .div_ceil(media::MAX_IMAGE_BYTES / u64::from(THUMBNAIL_SHARES));
+    let by_bytes = bytes.div_ceil(media::MAX_IMAGE_BYTES / u64::from(THUMBNAIL_SHARES));
     by_pixels
         .max(by_bytes)
         .clamp(1, THUMBNAIL_SHARES.into())
@@ -401,7 +423,7 @@ mod tests {
         assert_eq!(shares(27_000_001, 1), THUMBNAIL_SHARES);
         assert_eq!(shares(thumb::MAX_PIXELS, 1), THUMBNAIL_SHARES);
         assert_eq!(shares(1, 100 * 1024 * 1024), THUMBNAIL_SHARES);
-        assert_eq!(shares(u64::MAX, i64::MAX), THUMBNAIL_SHARES);
+        assert_eq!(shares(u64::MAX, u64::MAX), THUMBNAIL_SHARES);
     }
 
     #[test]
