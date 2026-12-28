@@ -258,6 +258,14 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_are_downloaded_hourly_and_at_most_once_a_minute() {
+        let source = Source::of(&Settings::new("team.cloudflareaccess.com", TAG).unwrap());
+        assert_eq!(REFRESH_INTERVAL, Duration::from_secs(60 * 60));
+        assert_eq!(source.min_interval, Duration::from_secs(60));
+        assert_eq!(source.timeout, Duration::from_secs(5));
+    }
+
+    #[test]
     fn malformed_settings_are_refused() {
         for domain in [
             "",

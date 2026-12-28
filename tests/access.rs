@@ -14,6 +14,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 use volans::access::{Access, Settings, Source};
+use volans::cli::{self, Options};
 use volans::library::Library;
 use volans::scan::SETTLE_TIME;
 use volans::web::{self, Guard};
@@ -92,6 +93,7 @@ async fn serve_certs(body: String) -> (Arc<Certs>, String) {
 struct App {
     _folders: [TempDir; 2],
     id: String,
+    library: Arc<Library>,
     access: Arc<Access>,
     router: Router,
 }
@@ -118,7 +120,8 @@ impl App {
         Self {
             _folders: [root, data],
             id,
-            router: web::router(library, Guard::Access(access.clone())),
+            router: web::router(library.clone(), Guard::Access(access.clone())),
+            library,
             access,
         }
     }
@@ -301,6 +304,42 @@ async fn everything_but_the_health_check_needs_a_token() {
     }
     let health = app.status(Method::GET, "/healthz", None).await;
     assert_eq!(health, StatusCode::OK);
+}
+
+fn options(args: &[&str], team_domain: Option<&str>, audience: Option<&str>) -> Options {
+    let args = [&["--library", "a", "--data", "b"], args].concat();
+    let variable = |name| match name {
+        cli::TEAM_DOMAIN => team_domain.map(Into::into),
+        cli::AUDIENCE => audience.map(Into::into),
+        _ => None,
+    };
+    cli::parse(args.into_iter().map(Into::into), variable).unwrap()
+}
+
+#[tokio::test]
+async fn access_settings_always_lead_to_the_token_check() {
+    let app = App::new(String::new(), LONG);
+    for (listen, host) in [
+        ("127.0.0.1:4870", "127.0.0.1:4870"),
+        ("0.0.0.0:4870", "127.0.0.1:4870"),
+        ("0.0.0.0:4870", "localhost:4870"),
+    ] {
+        let options = options(&["--listen", listen], Some(TEAM), Some(TAG));
+        let guard = Guard::new(&options);
+        assert!(matches!(guard, Guard::Access(_)));
+        // No token, so nothing is downloaded from the real address.
+        let request = Request::get("/").header(header::HOST, host);
+        let request = request.body(Body::empty()).unwrap();
+        let router = web::router(app.library.clone(), guard);
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    let local = options(&["--no-auth", "--listen", "127.0.0.1:5000"], None, None);
+    assert!(matches!(
+        Guard::new(&local),
+        Guard::ThisMachine { port: 5000 }
+    ));
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
-use crate::access::{self, Access};
+use crate::access::{self, Access, Source};
 use crate::assets::{self, Asset};
+use crate::cli::Options;
 use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
 use crate::natural::{NaturalKey, display_name};
 use crate::scan::IssueReason;
@@ -60,6 +61,17 @@ const HEALTH: &str = "/healthz";
 pub enum Guard {
     ThisMachine { port: u16 },
     Access(Arc<Access>),
+}
+
+impl Guard {
+    pub fn new(options: &Options) -> Self {
+        match &options.access {
+            Some(settings) => Self::Access(Arc::new(Access::new(settings, Source::of(settings)))),
+            None => Self::ThisMachine {
+                port: options.listen.port(),
+            },
+        }
+    }
 }
 
 /// The guard wraps the finished routes, including the answer for unknown paths,

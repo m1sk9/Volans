@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use volans::access::{Access, REFRESH_INTERVAL, Source};
+use volans::access::REFRESH_INTERVAL;
 use volans::cli::{self, Options};
 use volans::library::{Library, Summary};
 use volans::web::{self, Guard};
@@ -41,26 +41,22 @@ async fn run(options: Options) -> Result<(), String> {
         .await
         .map_err(|error| format!("{} で待ち受けできません（{error}）．", options.listen))?;
     tokio::spawn(rescan_periodically(library.clone()));
-    let guard = match &options.access {
-        Some(settings) => {
-            let access = Arc::new(Access::new(settings, Source::of(settings)));
+    let guard = Guard::new(&options);
+    match &guard {
+        Guard::Access(access) => {
             tokio::spawn(access.clone().refresh_every(REFRESH_INTERVAL));
             println!(
                 "{} で待ち受けています．Cloudflare Access を通して開いてください．終了は Ctrl+C です．",
                 options.listen
             );
-            Guard::Access(access)
         }
-        None => {
+        Guard::ThisMachine { .. } => {
             println!(
                 "http://{} を開いてください．終了は Ctrl+C です．",
                 options.listen
             );
-            Guard::ThisMachine {
-                port: options.listen.port(),
-            }
         }
-    };
+    }
     axum::serve(listener, web::router(library, guard))
         .await
         .map_err(|error| error.to_string())
