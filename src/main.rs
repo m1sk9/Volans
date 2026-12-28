@@ -7,14 +7,23 @@ use tokio::net::TcpListener;
 use volans::access::REFRESH_INTERVAL;
 use volans::cli::{self, Options};
 use volans::library::{Library, Summary};
+use volans::memory;
 use volans::web::{self, Guard};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const SCAN_INTERVAL: Duration = Duration::from_secs(600);
 
-#[tokio::main]
-async fn main() -> ExitCode {
+// Not `#[tokio::main]` here: it would start threads before the first line.
+fn main() -> ExitCode {
     tracing_subscriber::fmt().with_target(false).init();
+    if !memory::return_freed_blocks() {
+        tracing::warn!("the allocator may keep freed memory");
+    }
+    start()
+}
+
+#[tokio::main]
+async fn start() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1), std::env::var_os) {
         Ok(options) => options,
         Err(error) => {

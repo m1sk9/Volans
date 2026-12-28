@@ -644,27 +644,26 @@ async fn thumb(
     Path(id): Path<String>,
     shares: Arc<Semaphore>,
 ) -> Result<Response, Failure> {
-    let (id, found) = blocking(library.clone(), |library| {
-        let found = library.thumbnail(&id)?;
-        Ok((id, found))
-    })
-    .await?;
-    let found = match found {
-        Thumbnail::Absent(needed) => {
-            let share = shares
-                .acquire_many_owned(needed)
-                .await
-                .map_err(|_| INTERNAL)?;
-            // The share moves into the work itself: when the browser gives up,
-            // this handler is dropped but the decoding goes on.
-            blocking(library, move |library| {
-                let _share = share;
-                library.make_thumbnail(&id)
-            })
-            .await?
-        }
-        found => found,
-    };
+    let id: Arc<str> = id.into();
+    let asked = id.clone();
+    let mut found = blocking(library.clone(), move |library| library.thumbnail(&asked)).await?;
+    // More than once only when the cover needs more shares than expected. They are
+    // all given back before asking again: adding to those held could wait forever.
+    while let Thumbnail::Absent(needed) = found {
+        let share = shares
+            .clone()
+            .acquire_many_owned(needed)
+            .await
+            .map_err(|_| INTERNAL)?;
+        let id = id.clone();
+        // The share moves into the work itself: when the browser gives up,
+        // this handler is dropped but the decoding goes on.
+        found = blocking(library.clone(), move |library| {
+            let _share = share;
+            library.make_thumbnail(&id, needed)
+        })
+        .await?;
+    }
     match found {
         Thumbnail::Ready(body) => {
             Ok(([(header::CONTENT_TYPE, "image/jpeg")], body).into_response())

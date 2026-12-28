@@ -8,10 +8,10 @@ use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use tower::ServiceExt;
-use volans::library::Library;
+use volans::library::{Library, Thumbnail};
 use volans::scan::SETTLE_TIME;
 use volans::web::{self, Guard};
 
@@ -634,6 +634,66 @@ async fn many_thumbnails_asked_for_at_once_all_arrive() {
         assert_eq!(request.await.unwrap().unwrap().status(), StatusCode::OK);
     }
     assert_eq!(app.stored_thumbnails().len(), 25);
+}
+
+#[tokio::test]
+async fn a_cover_replaced_since_the_scan_is_not_decoded_with_too_few_shares() {
+    let app = App::new();
+    app.replace_cover(&picture(100, 200));
+    let (id, cover) = (app.id(), app.root.path().join(FOLDER).join("1.png"));
+    assert_eq!(app.library.thumbnail(&id).unwrap(), Thumbnail::Absent(1));
+
+    let mut long = picture(100, 200);
+    long.resize(40 * 1024 * 1024, 0);
+    for replacement in [picture(4000, 3000), long] {
+        fs::write(&cover, replacement).unwrap();
+        let refused = app.library.make_thumbnail(&id, 1).unwrap();
+        assert_eq!(refused, Thumbnail::Absent(2));
+        assert!(app.stored_thumbnails().is_empty());
+    }
+    let made = app.library.make_thumbnail(&id, 2).unwrap();
+    assert!(matches!(made, Thumbnail::Ready(_)));
+}
+
+#[tokio::test]
+async fn covers_replaced_by_large_ones_since_the_scan_all_arrive() {
+    let app = App::new();
+    app.replace_cover(&picture(100, 200));
+    let covers: Vec<_> = (0..12)
+        .map(|number| {
+            let folder = app.root.path().join(format!("work {number}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("1.png"), picture(300, 400)).unwrap();
+            folder.join("1.png")
+        })
+        .collect();
+    app.rescan();
+    for (cover, width) in covers.iter().zip([3000, 5000, 7000].into_iter().cycle()) {
+        fs::write(cover, picture(width, 4000)).unwrap();
+    }
+
+    let requests: Vec<_> = app
+        .library
+        .store()
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|entry| {
+            let router = app.router.clone();
+            let request = request(Method::GET, &format!("/api/works/{}/thumb", entry.id));
+            tokio::spawn(router.oneshot(request.body(Body::empty()).unwrap()))
+        })
+        .collect();
+    let all = async {
+        for request in requests {
+            assert_eq!(request.await.unwrap().unwrap().status(), StatusCode::OK);
+        }
+    };
+    let patience = Duration::from_secs(60);
+    tokio::time::timeout(patience, all)
+        .await
+        .expect("a cover waits forever");
+    assert_eq!(app.stored_thumbnails().len(), 13);
 }
 
 #[tokio::test]

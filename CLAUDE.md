@@ -10,6 +10,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `src/thumb.rs`: measures and shrinks covers (pure functions). Raise `VERSION` when a change alters the output
 - `src/author.rs`: derives the authors from the paths of the works, and their IDs from a key kept in the data folder
 - `src/library.rs`: connects scanning and storage, reads the original pages, and keeps the thumbnails
+- `src/memory.rs`: makes glibc return freed memory to the system. `main` calls it before starting any thread
 - `src/search.rs`: evens out spelling variants and searches (pure functions). The index stays in memory
 - `src/access.rs`: verifies the JWT of Cloudflare Access and refreshes the public keys
 - `src/web.rs`: HTTP. The HTML is in `templates/`; the pages of books and authors extend `list.html`. Add routes to `routes`; `router` wraps the verification around them
