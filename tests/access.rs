@@ -28,6 +28,12 @@ const ISSUER: &str = "https://team.cloudflareaccess.com";
 const TAG: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const LONG: Duration = Duration::from_secs(3600);
 
+async fn soon<T>(work: impl Future<Output = T>) -> T {
+    let limit = Duration::from_secs(10);
+    let result = tokio::time::timeout(limit, work).await;
+    result.expect("still waiting after 10 seconds")
+}
+
 fn key(der: &[u8]) -> EncodingKey {
     EncodingKey::from_rsa_der(der)
 }
@@ -340,9 +346,12 @@ async fn a_new_key_is_picked_up_and_a_withdrawn_one_stops_working() {
 
     server.set(StatusCode::OK, certs(&[("b", KEY_B)]));
     let refreshing = tokio::spawn(app.access.clone().refresh_every(LONG));
-    while server.downloads() < 3 || app.open(&valid("a", KEY_A)).await == StatusCode::OK {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    soon(async {
+        while server.downloads() < 3 || app.open(&valid("a", KEY_A)).await == StatusCode::OK {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     refreshing.abort();
     assert_eq!(app.open(&valid("b", KEY_B)).await, StatusCode::OK);
 }
@@ -353,14 +362,13 @@ async fn keys_are_downloaded_again_every_period() {
     let app = App::new(url, Duration::ZERO);
     let period = Duration::from_millis(20);
     let refreshing = tokio::spawn(app.access.clone().refresh_every(period));
-    let enough = async {
+    soon(async {
         while server.downloads() < 3 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    };
-    let result = tokio::time::timeout(Duration::from_secs(10), enough).await;
+    })
+    .await;
     refreshing.abort();
-    assert!(result.is_ok());
 }
 
 #[tokio::test]
@@ -439,7 +447,7 @@ async fn a_silent_key_server_holds_up_neither_the_app_nor_the_request_for_long()
     assert_eq!(health, StatusCode::OK);
     assert!(!waiting.is_finished());
 
-    assert!(waiting.await.unwrap().is_err());
+    assert!(soon(waiting).await.unwrap().is_err());
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
@@ -451,9 +459,12 @@ async fn a_download_outlives_the_request_that_asked_for_it() {
     let access = app.access.clone();
     let first = token.clone();
     let request = tokio::spawn(async move { access.check(first.as_bytes()).await });
-    while server.downloads() == 0 {
-        tokio::task::yield_now().await;
-    }
+    soon(async {
+        while server.downloads() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     request.abort();
     assert_eq!(app.open(&token).await, StatusCode::OK);
     assert_eq!(server.downloads(), 1);
