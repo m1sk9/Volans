@@ -1,4 +1,5 @@
-import { type Search, type SearchMemory, newId } from "./remember.ts";
+import { type Place, newId } from "./place.ts";
+import type { Search, SearchMemory } from "./remember.ts";
 
 type History = Pick<globalThis.History, "state" | "replaceState" | "pushState">;
 
@@ -27,6 +28,9 @@ export interface Asking {
  * An entry without a state is new, or was replaced by a sign-in on the way. The
  * state says nothing after following a link: browsers keep it when the link leads
  * to the page it is on, which leaves the search.
+ *
+ * The first search on a list gets an entry of its own, which says that the list
+ * is right below it.
  */
 export class SearchTrail {
   readonly #memory: SearchMemory;
@@ -51,10 +55,11 @@ export class SearchTrail {
     const isNew = type === "navigate" || this.#history.state === null;
     const next = this.#memory.takeNext();
     const id = isNew ? null : this.#stateId();
+    const onList = !isNew && this.#isOnList();
     const search = isNew ? next : this.#memory.load(id);
     if (search?.path === this.#path) {
       this.#current = search;
-      this.#mark(search);
+      this.#mark(search, onList);
       return search;
     }
     // Not on the way between results and what was opened from them.
@@ -65,8 +70,11 @@ export class SearchTrail {
     return null;
   }
 
-  /** Starts to ask for the results of new words, or again for those of `again`. */
-  ask(query: string, again?: Search): Asking {
+  /**
+   * Starts to ask for the results of new words, or again for those of `again`.
+   * `before` is where the list is, unless another search is already there.
+   */
+  ask(query: string, again?: Search, before: Place | null = null): Asking {
     this.stop();
     this.#asking = new AbortController();
     const search = again ?? {
@@ -76,6 +84,8 @@ export class SearchTrail {
       scroll: 0,
       chosen: null,
       followed: null,
+      place: null,
+      before: this.#current ? this.#current.before : before,
     };
     return { search, signal: this.#asking.signal };
   }
@@ -93,17 +103,33 @@ export class SearchTrail {
     }
     this.#current = search;
     this.#memory.save(search);
-    this.#mark(search);
+    if (before) {
+      this.#mark(search, this.#isOnList());
+    } else {
+      this.#history.pushState({ search: search.id, onList: true }, "");
+    }
   }
 
-  /** The search box was emptied. */
-  end(): void {
+  /**
+   * The search box was emptied. Returns whether the list is the entry below,
+   * to go back to. Another one on top of it would need a second press to pass.
+   */
+  end(): boolean {
     this.stop();
+    const onList = this.#current !== null && this.#isOnList();
     if (this.#current) {
       this.#memory.drop(this.#current.id);
     }
     this.#current = null;
-    this.#mark(null);
+    if (!onList) {
+      this.#mark(null);
+    }
+    return onList;
+  }
+
+  /** The browser went back to the list, which is already on the screen. */
+  returned(): void {
+    this.#memory.takeNext();
   }
 
   /**
@@ -111,11 +137,17 @@ export class SearchTrail {
    * browser would replace the page by itself then, and the results could not be
    * reached by going back.
    */
-  open(chosen: string | null, followed: string | null, scroll: number, elsewhere: boolean): boolean {
+  open(
+    chosen: string | null,
+    followed: string | null,
+    scroll: number,
+    elsewhere: boolean,
+    place: Place | null = null,
+  ): boolean {
     if (!this.#current) {
       return false;
     }
-    this.#current = { ...this.#current, chosen, followed, scroll };
+    this.#current = { ...this.#current, chosen, followed, scroll, place: elsewhere ? null : place };
     this.#memory.save(this.#current);
     if (elsewhere) {
       return false;
@@ -132,7 +164,7 @@ export class SearchTrail {
 
   scrolled(scroll: number): void {
     if (this.#current) {
-      this.#current = { ...this.#current, scroll };
+      this.#current = { ...this.#current, scroll, place: null };
       this.#memory.save(this.#current);
     }
   }
@@ -162,7 +194,12 @@ export class SearchTrail {
     return typeof id === "string" ? id : null;
   }
 
-  #mark(search: Search | null): void {
-    this.#history.replaceState(search ? { search: search.id } : {}, "");
+  #isOnList(): boolean {
+    return (this.#history.state as { onList?: unknown } | null)?.onList === true;
+  }
+
+  #mark(search: Search | null, onList = false): void {
+    const state = search ? { search: search.id, ...(onList && { onList }) } : {};
+    this.#history.replaceState(state, "");
   }
 }
