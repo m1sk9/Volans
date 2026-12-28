@@ -58,13 +58,23 @@ The first page of an image book becomes its cover, a JPEG of 800px on the long e
 - PDFs, broken images and images over 80 million pixels get a card with only the title
 - The button at the top right of the list hides covers; the browser remembers the choice, and hidden covers are not loaded
 
+### Returning to the List
+
+The list button, `Esc` and going back return from a book to the list as it was left, with the book at the same height and the focus on it. Going back from an author does the same, and so do the results of a search.
+
+- Follows the book when it has moved within **Continue reading**, or when other books or results around it have changed; if it is no longer there, returns to about the same height of the page
+- Keeps the book in sight when the size of the window has changed or covers were hidden or shown in the meantime
+- Shows the top of a list opened with **Books**, **Authors**, the logo or its address
+- Keeps the last 50 places in the browser tab only, with random IDs and no names
+
 ### Search
 
 Searches the names of books, folders and files. Words separated by spaces must all match.
 
 - Ignores the differences between full-width and half-width, upper and lower case, and katakana and hiragana
 - Opens the book at the page when the match is a file name
-- Returns from a book to the results it was opened from, searched again, at the same place; going back from an author opened there does the same
+- Returns from a book to the results it was opened from, searched again; going back from an author opened there does the same
+- Returns to the list as it was before the search with `Esc`, by clearing the box or by going back
 - Returns each book and author to its own search; a tab remembers the last 5, and an older one leads to the list without the search
 - Leaves no search words in URLs, the history or logs, only a random ID
 - Forgets a search when you clear it, and all searches of the tab when you leave them for a list with **Books**, **Authors** or its address, or close the browser tab

@@ -3,6 +3,7 @@ import { type Zoom, fit, zoneAt } from "./layout.ts";
 import { type Action, actionForKey, actionForSide, targetPage } from "./nav.ts";
 import { PageCache } from "./pages.ts";
 import { PdfError, pdfSource } from "./pdf.ts";
+import { PlaceMemory } from "./place.ts";
 import { ProgressSaver } from "./progress.ts";
 import { SearchMemory } from "./remember.ts";
 import { indexOfPage, neighbours, pageToSave, spreads } from "./spread.ts";
@@ -52,7 +53,9 @@ const listLink = element("list", HTMLAnchorElement);
 const api = `/api/works/${room.dataset["work"]}`;
 
 const memory = new SearchMemory(() => sessionStorage);
-const search = memory.load(new URLSearchParams(location.search).get("search"));
+const searchId = new URLSearchParams(location.search).get("search");
+const search = memory.load(searchId);
+const places = new PlaceMemory(() => sessionStorage);
 if (search) {
   listLink.href = search.path;
   // Going back can lead through a sign-in, which loses what the results had in
@@ -63,11 +66,17 @@ if (search) {
       memory.returnTo(search.id);
     }
   });
+} else if (searchId === null) {
+  window.navigation?.addEventListener("navigate", (event) => {
+    places.goBack(event, location.pathname);
+  });
 }
 
 function toList(): void {
   if (search) {
     memory.returnTo(search.id);
+  } else if (searchId === null) {
+    places.returnTo(listLink.pathname, location.pathname);
   }
   location.assign(listLink.href);
 }

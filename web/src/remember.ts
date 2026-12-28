@@ -1,3 +1,5 @@
+import { type Place, isPlace } from "./place.ts";
+
 const KEY = "volans.searches";
 const KEPT = 5;
 const LIST = /^\/(authors(\/[0-9a-f]{32})?)?$/;
@@ -15,6 +17,10 @@ export interface Search {
   chosen: string | null;
   /** The page of the author opened last, unless a book was opened since. */
   followed: string | null;
+  /** Where the results were then, unless somebody has scrolled since. */
+  place: Place | null;
+  /** Where the list was before the search. */
+  before: Place | null;
 }
 
 interface Stored {
@@ -25,11 +31,6 @@ interface Stored {
 }
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
-
-export function newId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(8));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
 
 function isSearch(value: unknown): value is Search {
   const search = value as Search | null;
@@ -44,7 +45,9 @@ function isSearch(value: unknown): value is Search {
     search.query.trim() !== "" &&
     typeof search.scroll === "number" &&
     (search.chosen === null || typeof search.chosen === "string") &&
-    (search.followed === null || typeof search.followed === "string")
+    (search.followed === null || typeof search.followed === "string") &&
+    (search.place === null || isPlace(search.place)) &&
+    (search.before === null || isPlace(search.before))
   );
 }
 

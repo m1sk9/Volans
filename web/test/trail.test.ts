@@ -1,10 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Place } from "../src/place.ts";
 import { SearchMemory } from "../src/remember.ts";
 import { type Asking, SearchTrail, goesBackTo } from "../src/trail.ts";
 
 const X = `/authors/${"0a".repeat(16)}`;
 const ORIGIN = "https://volans.example";
+
+function place(scroll: number): Place {
+  return {
+    path: "/",
+    opened: "",
+    card: "/works/a",
+    section: "all",
+    top: 10,
+    left: 0,
+    scroll,
+    shelf: 0,
+    width: 1280,
+    height: 800,
+    covers: true,
+  };
+}
 
 interface Entry {
   path: string;
@@ -92,6 +109,13 @@ class Tab {
     this.answer(this.ask(query));
   }
 
+  /** Empties the search box. */
+  end(): void {
+    if (this.trail.end()) {
+      this.go(-1);
+    }
+  }
+
   openBook(name = "a"): void {
     const search = this.trail.current?.id;
     this.trail.open(`/works/${name}`, null, 50, false);
@@ -129,6 +153,8 @@ class Tab {
     this.at += by;
     if (!samePage || this.trail.isElsewhere()) {
       this.#load("back_forward");
+    } else {
+      this.trail.returned();
     }
   }
 
@@ -163,8 +189,10 @@ test("going back passes the results of each search", () => {
   tab.go(-1);
   assert.equal(tab.words, "stone");
   tab.go(-1);
+  assert.equal(tab.words, null);
+  tab.go(-1);
   assert.equal(tab.words, "wave");
-  tab.go(1);
+  tab.go(2);
   assert.equal(tab.words, "stone");
 });
 
@@ -173,7 +201,7 @@ test("ending a search keeps the one that led to the page", () => {
   tab.search("wave");
   tab.openAuthor(X);
   tab.search("stone");
-  tab.trail.end();
+  tab.end();
   assert.equal(tab.stored.includes("stone"), false);
   tab.go(-1);
   assert.equal(tab.words, "wave");
@@ -232,7 +260,7 @@ test("a sign-in that keeps the kind of navigation still leads to the results", (
   const tab = new Tab();
   tab.search("wave");
   tab.openBook();
-  tab.entries[0]!.state = null;
+  tab.entries[1]!.state = null;
   tab.go(-1);
   assert.equal(tab.words, "wave");
 });
@@ -279,7 +307,7 @@ test("going back within one page changes the results", () => {
   assert.equal(tab.words, "stone");
   tab.go(-2);
   assert.equal(tab.words, "stone");
-  tab.go(-1);
+  tab.go(-2);
   assert.equal(tab.words, "wave");
 });
 
@@ -304,7 +332,7 @@ test("words that led nowhere are not kept", () => {
     tab.search(words);
   }
   assert.equal(tab.stored.match(/"query"/g)?.length, 1);
-  tab.trail.end();
+  tab.end();
   assert.equal(tab.values.size, 0);
   assert.deepEqual(tab.entry.state, {});
 });
@@ -314,7 +342,88 @@ test("the history holds only the ID", () => {
   tab.search("wave");
   tab.openBook();
   tab.escape();
-  const [list, book] = tab.entries;
-  assert.equal(/^{"search":"[0-9a-f]{16}"}$/.test(JSON.stringify(list?.state)), true);
-  assert.equal(JSON.stringify([list, book]).includes("wave"), false);
+  const [, first, , last] = tab.entries;
+  assert.equal(/^{"search":"[0-9a-f]{16}","onList":true}$/.test(JSON.stringify(first?.state)), true);
+  assert.equal(/^{"search":"[0-9a-f]{16}"}$/.test(JSON.stringify(last?.state)), true);
+  assert.equal(JSON.stringify(tab.entries).includes("wave"), false);
+});
+
+test("a search is one step above its list, whatever is typed next", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.search("stone");
+  assert.equal(tab.at, 1);
+  tab.go(-1);
+  assert.equal(tab.words, null);
+  assert.equal(tab.values.size, 0);
+});
+
+test("ending a search goes down to its list instead of putting another above", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.end();
+  assert.equal(tab.at, 0);
+  tab.search("stone");
+  assert.equal(tab.at, 1);
+  assert.equal(tab.entries.length, 2);
+});
+
+test("ending a search that is not right above its list stays where it is", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openBook();
+  tab.escape();
+  tab.end();
+  assert.equal(tab.at, 3);
+  assert.equal(tab.words, null);
+  assert.deepEqual(tab.entry.state, {});
+});
+
+test("a search still knows its list after going back to it and reloading", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openBook();
+  tab.go(-1);
+  tab.reload();
+  tab.end();
+  assert.equal(tab.at, 0);
+});
+
+test("ending a search made on the way back does not leave the way open", () => {
+  const tab = new Tab(X);
+  tab.search("wave");
+  tab.openAuthor(X);
+  tab.search("stone");
+  tab.end();
+  tab.visitAgain();
+  assert.equal(tab.words, null);
+});
+
+test("every search on a list remembers where the list was before the first", () => {
+  const tab = new Tab();
+  tab.answer(tab.trail.ask("wave", undefined, place(300)));
+  tab.answer(tab.trail.ask("stone", undefined, place(0)));
+  assert.equal(tab.trail.current?.before?.scroll, 300);
+  tab.openBook();
+  tab.escape();
+  assert.equal(tab.trail.current?.before?.scroll, 300);
+});
+
+test("results return to the opened book, unless somebody scrolled since", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.trail.open("/works/a", null, 50, false, place(50));
+  tab.reload();
+  assert.equal(tab.trail.current?.place?.top, 10);
+  tab.trail.scrolled(90);
+  tab.reload();
+  assert.equal(tab.trail.current?.place, null);
+  assert.equal(tab.trail.current?.scroll, 90);
+});
+
+test("a result opened in another tab does not move this one", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.trail.open("/works/a", null, 50, true, place(50));
+  assert.equal(tab.trail.current?.place, null);
 });

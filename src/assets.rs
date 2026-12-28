@@ -23,12 +23,14 @@ macro_rules! script {
 
 const OWN: &[(&str, &str, &[u8])] = &[
     ("style.css", CSS, include_bytes!("../web/static/style.css")),
+    script!("comeback"),
     script!("images"),
     script!("layout"),
     script!("list"),
     script!("nav"),
     script!("pages"),
     script!("pdf"),
+    script!("place"),
     script!("progress"),
     script!("reader"),
     script!("remember"),

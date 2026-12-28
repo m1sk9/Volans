@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Search, SearchMemory, newId } from "../src/remember.ts";
+import { type Place, newId } from "../src/place.ts";
+import { type Search, SearchMemory } from "../src/remember.ts";
 
 const AUTHOR = `/authors/${"0f".repeat(16)}`;
 const ID = "0123456789abcdef";
+const PLACE: Place = {
+  path: "/",
+  opened: "/works/a",
+  card: "/works/a#page=2",
+  section: "files",
+  top: 80,
+  left: 0,
+  scroll: 120,
+  shelf: 0,
+  width: 390,
+  height: 800,
+  covers: true,
+};
 const SEARCH: Search = {
   id: ID,
   path: "/",
@@ -11,6 +25,8 @@ const SEARCH: Search = {
   scroll: 120,
   chosen: `/works/a?search=${ID}`,
   followed: null,
+  place: PLACE,
+  before: null,
 };
 
 function tab() {
