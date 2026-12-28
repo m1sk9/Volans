@@ -56,6 +56,13 @@ const memory = new SearchMemory(() => sessionStorage);
 const searchId = new URLSearchParams(location.search).get("search");
 const search = memory.load(searchId);
 const places = new PlaceMemory(() => sessionStorage);
+const [navigation] = performance.getEntriesByType("navigation");
+const place = places.open(
+  location.pathname,
+  navigation instanceof PerformanceNavigationTiming ? navigation.type : "navigate",
+  history.state,
+);
+history.replaceState(place && { place: place.id }, "");
 if (search) {
   listLink.href = search.path;
   // Going back can lead through a sign-in, which loses what the results had in
@@ -66,17 +73,19 @@ if (search) {
       memory.returnTo(search.id);
     }
   });
-} else if (searchId === null) {
+} else if (place) {
   window.navigation?.addEventListener("navigate", (event) => {
-    places.goBack(event, location.pathname);
+    places.go(event, location.pathname);
   });
+  // Not on `navigate`, which does not tell when the browser itself reloads.
+  window.addEventListener("pagehide", () => places.reopen(place.id));
 }
 
 function toList(): void {
   if (search) {
     memory.returnTo(search.id);
-  } else if (searchId === null) {
-    places.returnTo(listLink.pathname, location.pathname);
+  } else if (place) {
+    places.returnTo(place.id);
   }
   location.assign(listLink.href);
 }
@@ -122,7 +131,7 @@ function onListLink(leave: () => void): void {
 function takeRequestedPage(): number | null {
   const requested = /^#page=(\d+)$/.exec(location.hash)?.[1];
   if (location.hash) {
-    history.replaceState(null, "", location.pathname + location.search);
+    history.replaceState(history.state, "", location.pathname + location.search);
   }
   return requested ? Number(requested) : null;
 }

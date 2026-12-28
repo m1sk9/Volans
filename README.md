@@ -64,7 +64,7 @@ The list button, `Esc` and going back return from a book to the list as it was l
 
 - Follows the book when it has moved within **Continue reading**, or when other books or results around it have changed; if it is no longer there, returns to about the same height of the page
 - Keeps the book in sight when the size of the window has changed or covers were hidden or shown in the meantime
-- Shows the top of a list opened with **Books**, **Authors**, the logo or its address
+- Shows the top of a list opened with **Books**, **Authors**, the logo or its address, or from a book opened by its address
 - Keeps the last 50 places in the browser tab only, with random IDs and no names
 
 ### Search
@@ -77,7 +77,7 @@ Searches the names of books, folders and files. Words separated by spaces must a
 - Returns to the list as it was before the search with `Esc`, by clearing the box or by going back
 - Returns each book and author to its own search; a tab remembers the last 5, and an older one leads to the list without the search
 - Leaves no search words in URLs, the history or logs, only a random ID
-- Forgets a search when you clear it, and all searches of the tab when you leave them for a list with **Books**, **Authors** or its address, or close the browser tab
+- Forgets a search when you clear it, and all searches of the tab when you leave them for a list with **Books**, **Authors**, its address or by going back, or close the browser tab; going forward again then shows the list
 
 | Key   | Action                 |
 | ----- | ---------------------- |

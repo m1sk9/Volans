@@ -1,6 +1,8 @@
 const KEY = "volans.places";
 const KEPT = 50;
 const MARGIN = 16;
+/** More than the toolbars that phones show and hide while scrolling. */
+const TOOLBARS = 120;
 
 /** What decides how a list is laid out. */
 export interface View {
@@ -27,7 +29,7 @@ export interface Place extends View {
   shelf: number;
 }
 
-interface Kept extends Place {
+export interface Kept extends Place {
   /** Random. It stands for the place in the history. */
   id: string;
 }
@@ -37,6 +39,8 @@ interface Stored {
   places: Kept[];
   /** The place that the next list to load returns to. */
   next: string | null;
+  /** The place that the next book to load was opened from. */
+  from: string | null;
 }
 
 interface Navigation {
@@ -91,34 +95,52 @@ export class PlaceMemory {
   leave(place: Place): { place: string } | null {
     const id = newId();
     const { places, next } = this.#read();
-    this.#write({ places: [...places, { ...place, id }].slice(-KEPT), next });
+    const from = place.opened ? id : null;
+    this.#write({ places: [...places, { ...place, id }].slice(-KEPT), next, from });
     return this.#read().places.some((place) => place.id === id) ? { place: id } : null;
   }
 
-  /** The list at `path` is about to load, from the page that was opened from it. */
-  returnTo(path: string, opened: string): void {
-    const { places } = this.#read();
-    const place = places.findLast((place) => place.path === path && place.opened === opened);
-    if (place) {
-      this.#write({ places, next: place.id });
+  /** Makes the next list to load return to a place. */
+  returnTo(id: string): void {
+    this.#write({ ...this.#read(), next: id });
+  }
+
+  /** The browser may go back or forward from the page at `here`. */
+  go({ navigationType, destination }: Navigation, here: string): void {
+    const there = new URL(destination.url).pathname;
+    const last = (path: string, opened: string): string | null =>
+      this.#read().places.findLast((place) => place.path === path && place.opened === opened)?.id ??
+      null;
+    // A sign-in on the way loses the state of the entry.
+    if (navigationType === "traverse") {
+      this.#write({ ...this.#read(), next: last(there, here), from: last(here, there) });
     }
   }
 
-  /** Going back can lead through a sign-in, which loses the state of the entry. */
-  goBack({ navigationType, destination }: Navigation, opened: string): void {
-    if (navigationType === "traverse") {
-      this.returnTo(new URL(destination.url).pathname, opened);
+  /** Where the book at `path`, which has just loaded, was opened from. */
+  open(path: string, type: string, state: unknown): Kept | null {
+    const stored = this.#read();
+    if (stored.from !== null) {
+      this.#write({ ...stored, from: null });
     }
+    // Not the last place of the same book: it may be open by its address now.
+    const id = type === "navigate" || state === null ? stored.from : placeId(state);
+    return stored.places.find((place) => place.id === id && place.opened === path) ?? null;
+  }
+
+  /** The book may load again, through a sign-in that loses the state of the entry. */
+  reopen(id: string): void {
+    this.#write({ ...this.#read(), from: id });
   }
 
   /**
    * The place to show on a list that has just loaded, by a navigation of this
    * type. As in `SearchTrail`, the state says nothing after following a link.
    */
-  arrive(path: string, type: string, state: unknown): Place | null {
-    const { places, next } = this.#read();
-    if (next !== null) {
-      this.#write({ places, next: null });
+  arrive(path: string, type: string, state: unknown): Kept | null {
+    const { places, next, from } = this.#read();
+    if (next !== null || from !== null) {
+      this.#write({ places, next: null, from: null });
     }
     const id = type === "navigate" || state === null ? next : placeId(state);
     return places.find((place) => place.id === id && place.path === path) ?? null;
@@ -130,9 +152,10 @@ export class PlaceMemory {
       return {
         places: Array.isArray(stored?.places) ? stored.places.filter(isKept) : [],
         next: typeof stored?.next === "string" ? stored.next : null,
+        from: typeof stored?.from === "string" ? stored.from : null,
       };
     } catch {
-      return { places: [], next: null };
+      return { places: [], next: null, from: null };
     }
   }
 
@@ -145,7 +168,9 @@ export class PlaceMemory {
 
 export function isSameView(one: View, other: View): boolean {
   return (
-    one.width === other.width && one.height === other.height && one.covers === other.covers
+    one.width === other.width &&
+    Math.abs(one.height - other.height) <= TOOLBARS &&
+    one.covers === other.covers
   );
 }
 

@@ -130,7 +130,6 @@ export class SearchTrail {
   /** The browser went back to the list, which is already on the screen. */
   returned(): void {
     this.#memory.takeNext();
-    this.#mark(null);
   }
 
   /**

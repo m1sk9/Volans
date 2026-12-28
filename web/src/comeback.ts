@@ -4,6 +4,7 @@ import { type Place, type View, isSameView, startFor } from "./place.ts";
 const MOVED = 2;
 
 let held = new AbortController();
+let own = 0;
 
 function currentView(): View {
   return {
@@ -64,6 +65,20 @@ export function placeOfList(list: HTMLElement): Place {
   return placeAt(list, isInSight ? card : null, "");
 }
 
+function scrollHere(top: number): void {
+  // WebKit drops a turn of the wheel that comes together with a call, even one
+  // that changes nothing.
+  if (Math.abs(top - scrollY) >= 1) {
+    scrollTo(0, top);
+  }
+  own = scrollY;
+}
+
+/** Whether the page is where it was brought back to, and not where somebody scrolled. */
+export function isOwnScroll(): boolean {
+  return Math.abs(scrollY - own) <= MOVED;
+}
+
 /** Shows a list as it was left, and keeps it there until somebody scrolls. */
 export function comeBack(list: HTMLElement, place: Place): void {
   held.abort();
@@ -76,13 +91,14 @@ export function comeBack(list: HTMLElement, place: Place): void {
   );
   const row = card?.parentElement;
   if (!card || !row) {
-    scrollTo(0, place.scroll);
+    scrollHere(place.scroll);
     return;
   }
 
   held = new AbortController();
   const { signal } = held;
   let reached = position(card);
+  let laidOut = list.offsetHeight;
   const align = (): void => {
     if (signal.aborted) {
       return;
@@ -97,8 +113,9 @@ export function comeBack(list: HTMLElement, place: Place): void {
     if (row === shelf) {
       row.scrollLeft += left - startFor(place.left, width, row.clientWidth, sameView);
     }
-    scrollTo(0, scrollY + top - startFor(place.top, height, innerHeight, sameView));
+    scrollHere(scrollY + top - startFor(place.top, height, innerHeight, sameView));
     reached = position(card);
+    laidOut = list.offsetHeight;
   };
 
   align();
@@ -117,9 +134,18 @@ export function comeBack(list: HTMLElement, place: Place): void {
   list.addEventListener("error", () => requestAnimationFrame(align), { capture: true, signal });
   // Before the scrolling that a change of the window causes by itself.
   window.addEventListener("resize", align, { signal });
+  // So slow that each step could pass for rounding.
+  for (const type of ["wheel", "touchmove"]) {
+    window.addEventListener(type, () => held.abort(), { passive: true, signal });
+  }
   document.addEventListener(
     "scroll",
     () => {
+      // Browsers scroll by themselves too, to make up for what changed above.
+      if (list.offsetHeight !== laidOut) {
+        align();
+        return;
+      }
       const { top, left } = position(card);
       if (Math.abs(top - reached.top) > MOVED || Math.abs(left - reached.left) > MOVED) {
         held.abort();

@@ -58,22 +58,49 @@ test("two entries of the same list keep their own places", () => {
 test("the button of the reader returns to where its book was opened, once", () => {
   const { memory } = tab();
   memory.leave(place({ scroll: 1 }));
+  const first = memory.open(BOOK, "navigate", null);
   memory.leave(place({ scroll: 2 }));
-  memory.leave(place({ scroll: 3, opened: OTHER, card: OTHER }));
-  memory.leave(place({ scroll: 4, path: AUTHOR }));
+  memory.open(BOOK, "navigate", null);
 
-  memory.returnTo("/", BOOK);
-  assert.equal(memory.arrive("/", "navigate", null)?.scroll, 2);
+  memory.returnTo(first!.id);
+  assert.equal(memory.arrive("/", "navigate", null)?.scroll, 1);
   assert.equal(memory.arrive("/", "navigate", null), null);
 });
 
-test("a book that was not opened from the list leads to its top", () => {
+test("a book opened by its address does not know a place, even if it once had one", () => {
+  const { memory } = tab();
+  memory.leave(place());
+  assert.equal(memory.open(BOOK, "navigate", null)?.scroll, 4000);
+
+  assert.equal(memory.open(BOOK, "navigate", null), null);
+});
+
+test("a book opened by its address instead of the one chosen does not know a place", () => {
   const { memory } = tab();
   memory.leave(place());
 
-  memory.returnTo("/", OTHER);
-  memory.returnTo(AUTHOR, BOOK);
-  assert.equal(memory.arrive("/", "navigate", null), null);
+  assert.equal(memory.open(OTHER, "navigate", null), null);
+  assert.equal(memory.open(BOOK, "navigate", null), null);
+});
+
+test("a book still knows its place after reloading and after going forward to it", () => {
+  const { memory } = tab();
+  memory.leave(place());
+  const { id } = memory.open(BOOK, "navigate", null)!;
+
+  assert.equal(memory.open(BOOK, "reload", { place: id })?.scroll, 4000);
+  assert.equal(memory.open(BOOK, "back_forward", { place: id })?.scroll, 4000);
+});
+
+test("a book still knows its place when a sign-in comes in between", () => {
+  const { memory } = tab();
+  memory.leave(place());
+  const { id } = memory.open(BOOK, "navigate", null)!;
+
+  memory.reopen(id);
+  assert.equal(memory.open(BOOK, "navigate", null)?.scroll, 4000);
+  memory.go(back(BOOK), "/");
+  assert.equal(memory.open(BOOK, "navigate", null)?.scroll, 4000);
 });
 
 test("following a link or typing the address shows the top, whatever the state says", () => {
@@ -87,7 +114,7 @@ test("a list that loads in between uses up the way back", () => {
   const { memory } = tab();
   memory.leave(place());
 
-  memory.returnTo("/", BOOK);
+  memory.returnTo(memory.open(BOOK, "navigate", null)!.id);
   assert.equal(memory.arrive("/authors", "navigate", null), null);
   assert.equal(memory.arrive("/", "navigate", null), null);
 });
@@ -96,7 +123,7 @@ test("going back through a sign-in, which loses the state, still finds the place
   const { memory } = tab();
   memory.leave(place());
 
-  memory.goBack(back("/"), BOOK);
+  memory.go(back("/"), BOOK);
   assert.equal(memory.arrive("/", "navigate", null)?.scroll, 4000);
 });
 
@@ -104,7 +131,7 @@ test("opening another address from a book is not going back", () => {
   const { memory } = tab();
   memory.leave(place());
 
-  memory.goBack({ ...back("/"), navigationType: "push" }, BOOK);
+  memory.go({ ...back("/"), navigationType: "push" }, BOOK);
   assert.equal(memory.arrive("/", "navigate", null), null);
 });
 
@@ -113,7 +140,7 @@ test("the state of the entry wins over the last place of the book", () => {
   const first = memory.leave(place({ scroll: 1 }));
   memory.leave(place({ scroll: 2 }));
 
-  memory.goBack(back("/"), BOOK);
+  memory.go(back("/"), BOOK);
   assert.equal(memory.arrive("/", "back_forward", first)?.scroll, 1);
 });
 
@@ -121,8 +148,7 @@ test("a list left for a search is found by going back, but not from a book", () 
   const { memory } = tab();
   const state = memory.leave(place({ opened: "", scroll: 7 }));
 
-  memory.returnTo("/", BOOK);
-  assert.equal(memory.arrive("/", "navigate", null), null);
+  assert.equal(memory.open(BOOK, "navigate", null), null);
   assert.equal(memory.arrive("/", "reload", state)?.scroll, 7);
 });
 
@@ -159,12 +185,12 @@ test("without storage nothing is marked, so the browser keeps scrolling by itsel
   });
 
   assert.equal(memory.leave(place()), null);
-  memory.returnTo("/", BOOK);
+  assert.equal(memory.open(BOOK, "navigate", null), null);
   assert.equal(memory.arrive("/", "navigate", null), null);
 });
 
 test("damaged storage is ignored", () => {
-  for (const stored of ["{", "null", "[]", '{"places":[{"id":"x"},null],"next":"x"}']) {
+  for (const stored of ["{", "null", "[]", '{"places":[{"id":"x"},null],"next":"x","from":"x"}']) {
     const { memory } = tab(new Map([["volans.places", stored]]));
     assert.equal(memory.arrive("/", "navigate", null), null);
   }
@@ -193,5 +219,6 @@ test("a view is another one after a change of the window or the covers", () => {
   assert.equal(isSameView(view, { ...view }), true);
   assert.equal(isSameView(view, { ...view, width: 800 }), false);
   assert.equal(isSameView(view, { ...view, height: 390 }), false);
+  assert.equal(isSameView(view, { ...view, height: 744 }), true);
   assert.equal(isSameView(view, { ...view, covers: false }), false);
 });

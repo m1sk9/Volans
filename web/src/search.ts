@@ -1,4 +1,5 @@
-import { comeBack, placeOf, placeOfList } from "./comeback.ts";
+import { ListBefore } from "./before.ts";
+import { comeBack, isOwnScroll, placeOf, placeOfList } from "./comeback.ts";
 import { type Place, PlaceMemory, wasLeft } from "./place.ts";
 import { type Search, SearchMemory } from "./remember.ts";
 import { SearchTrail } from "./trail.ts";
@@ -27,8 +28,8 @@ const trail = new SearchTrail(new SearchMemory(() => sessionStorage), history, l
 const places = new PlaceMemory(() => sessionStorage);
 let settled = false;
 let rescanning = false;
-/** Where the list was before the search box took the focus, which scrolls to it. */
-let before: Place | null = null;
+let leaving = false;
+const before = new ListBefore();
 
 function returnTo({ scroll, chosen, followed, place }: Search): void {
   if (place) {
@@ -70,14 +71,16 @@ function showLibrary(): void {
   display(null);
 }
 
-function noteList(): void {
-  if (!library.hidden) {
-    before = placeOfList(library);
-  }
+function look(): Place | null {
+  return library.hidden ? null : placeOfList(library);
+}
+
+function isBoxInSight(): boolean {
+  return input.getBoundingClientRect().bottom > 0;
 }
 
 function leaveSearch(): void {
-  const place = trail.current ? trail.current.before : before;
+  const place = trail.current ? trail.current.before : before.place;
   const isOnList = trail.end();
   showLibrary();
   if (isOnList) {
@@ -86,19 +89,24 @@ function leaveSearch(): void {
   if (place) {
     comeBack(library, place);
   }
-  before = place;
+  before.ended(place);
 }
 
-/** From here on the browser can scroll by itself again. */
+/**
+ * Somebody scrolled, so the place is no longer the one to return to. Not
+ * earlier: browsers restore their own position some time after the page has
+ * loaded, and WebKit right after `popstate`, unless they are told not to.
+ */
 function handOver(): void {
-  if (!trail.current && !wasLeft(history.state)) {
+  if (!leaving && history.scrollRestoration === "manual") {
+    history.replaceState({}, "");
     history.scrollRestoration = "auto";
   }
 }
 
 /** The list stays in the history below its first search. */
 function leaveList(): void {
-  const state = before && places.leave(before);
+  const state = before.place && places.leave(before.place);
   if (state) {
     history.replaceState(state, "");
     history.scrollRestoration = "manual";
@@ -135,7 +143,7 @@ async function ask(back?: Search): Promise<void> {
     leaveSearch();
     return;
   }
-  const { search, signal } = trail.ask(query, back, before);
+  const { search, signal } = trail.ask(query, back, before.place);
   try {
     // In the body, because a URL ends up in histories and logs.
     const response = await fetch("/search", {
@@ -199,29 +207,36 @@ form.addEventListener("submit", (event) => {
   void ask();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) {
+  // Safari ends a composition before the key that ended it, which then has only
+  // this code to tell it from others.
+  const isComposing = event.isComposing || event.keyCode === 229;
+  if (isComposing || event.metaKey || event.ctrlKey || event.altKey) {
     return;
   }
   if (event.key === "/" && event.target !== input) {
     event.preventDefault();
-    noteList();
-    const place = before;
+    before.enter(look, isBoxInSight());
     input.focus();
-    before = place;
   } else if (event.key === "Escape" && !event.repeat && (input.value || event.target === input)) {
     leaveSearch();
     // Out of sight it would still take the keys that scroll.
-    if (input.getBoundingClientRect().bottom < 0) {
+    if (!isBoxInSight()) {
       input.blur();
     }
   }
 });
-input.addEventListener("focus", noteList);
-input.addEventListener("pointerdown", noteList);
-input.addEventListener("keydown", () => {
-  // Typing scrolls back to the box, from wherever the list is by now.
-  if (input.getBoundingClientRect().bottom < 0) {
-    noteList();
+input.addEventListener("focus", () => before.enter(look, isBoxInSight()));
+input.addEventListener("blur", () => {
+  // Still the active element when it is the window that loses the focus.
+  if (document.activeElement !== input) {
+    before.exit();
+  }
+});
+input.addEventListener("beforeinput", () => before.type(look, isBoxInSight()));
+document.addEventListener("scroll", () => {
+  if (!library.hidden && !isOwnScroll()) {
+    before.scrolled(isBoxInSight());
+    handOver();
   }
 });
 
@@ -232,7 +247,7 @@ results.addEventListener("click", (event) => {
   }
   const book = bookOf(link.closest("li"));
   const author = link.classList.contains("by") ? link.pathname : null;
-  const elsewhere = event.metaKey || event.ctrlKey || event.shiftKey;
+  const elsewhere = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
   if (!elsewhere) {
     clearTimeout(timer);
     settled = false;
@@ -241,6 +256,7 @@ results.addEventListener("click", (event) => {
     event.preventDefault();
     showLibrary();
     scrollTo(0, 0);
+    before.ended(null);
   }
 });
 library.addEventListener("click", (event) => {
@@ -254,6 +270,7 @@ library.addEventListener("click", (event) => {
     // An answer still on its way would take the place of the list.
     clearTimeout(timer);
     trail.stop();
+    leaving = true;
     history.replaceState(state, "");
     // The browser knows only how far it had scrolled, not to which book.
     history.scrollRestoration = "manual";
@@ -263,16 +280,18 @@ window.addEventListener("popstate", () => {
   if (trail.isElsewhere()) {
     // The browser has already scrolled for the other one.
     settled = false;
+    // An answer still on its way would be shown on the entry of the list.
+    clearTimeout(timer);
+    trail.stop();
     location.reload();
   } else if (!trail.current) {
     trail.returned();
-    handOver();
   }
 });
 // Not `pagehide`, which does not tell going back from opening another address.
 window.navigation?.addEventListener("navigate", (event) => {
   trail.leave(event);
-  places.goBack(event, location.pathname);
+  places.go(event, location.pathname);
 });
 document.addEventListener("submit", (event) => {
   // The page comes back after a rescan, which is no reason to lose the search.
@@ -293,6 +312,10 @@ window.addEventListener("pageshow", (event) => {
   // Kept by the browser as it was: the library may have changed since.
   if (event.persisted && (trail.current || wasLeft(history.state))) {
     location.reload();
+  } else if (event.persisted) {
+    // Nobody else would take these, and a later list must not go there.
+    places.arrive(location.pathname, "navigate", null);
+    trail.returned();
   }
 });
 
@@ -306,14 +329,8 @@ if (left) {
   history.scrollRestoration = "manual";
   input.value = left.query;
   void ask(left);
-} else {
-  if (place) {
-    comeBack(library, place);
-  }
-  // Until then the browser would still scroll to where it was itself.
-  if (document.readyState === "complete") {
-    handOver();
-  } else {
-    window.addEventListener("load", () => setTimeout(handOver), { once: true });
-  }
+} else if (place) {
+  history.replaceState({ place: place.id }, "");
+  history.scrollRestoration = "manual";
+  comeBack(library, place);
 }
