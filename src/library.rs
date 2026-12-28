@@ -68,8 +68,10 @@ pub enum Thumbnail {
 pub const THUMBNAIL_SHARES: u32 = 4;
 
 /// Not `thumb::MAX_PIXELS` divided by the shares: a progressive JPEG can take
-/// 9 bytes per pixel while it is decoded, so four of 20 million would need 720 MB.
-const PIXELS_PER_SHARE: u64 = 7_000_000;
+/// 9 bytes per pixel while it is decoded, or 11 in CMYK, so four of 20 million
+/// would need 720 MB or more. Not less either: an A4 page scanned at 300 dpi has
+/// 8.7 million pixels, and should not take two shares.
+const PIXELS_PER_SHARE: u64 = 9_000_000;
 
 const THUMBNAILS: &str = "thumbs";
 const AUTHORS_KEY: &str = "authors.key";
@@ -394,12 +396,17 @@ mod tests {
     #[test]
     fn large_covers_take_more_of_the_shares() {
         assert_eq!(shares(1, 1), 1);
-        assert_eq!(shares(7_000_000, 1), 1);
-        assert_eq!(shares(7_000_001, 1), 2);
-        assert_eq!(shares(21_000_001, 1), THUMBNAIL_SHARES);
+        assert_eq!(shares(9_000_000, 1), 1);
+        assert_eq!(shares(9_000_001, 1), 2);
+        assert_eq!(shares(27_000_001, 1), THUMBNAIL_SHARES);
         assert_eq!(shares(thumb::MAX_PIXELS, 1), THUMBNAIL_SHARES);
         assert_eq!(shares(1, 100 * 1024 * 1024), THUMBNAIL_SHARES);
         assert_eq!(shares(u64::MAX, i64::MAX), THUMBNAIL_SHARES);
+    }
+
+    #[test]
+    fn an_a4_page_scanned_at_300_dpi_takes_one_share() {
+        assert_eq!(shares(2480 * 3508, 5_000_000), 1);
     }
 
     #[test]
