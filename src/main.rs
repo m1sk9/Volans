@@ -35,24 +35,24 @@ async fn run(options: Options) -> Result<(), String> {
     let library = open_library(&options)?;
     let summary = library
         .rescan()
-        .map_err(|error| format!("蔵書を読み取れませんでした（{error}）．"))?;
+        .map_err(|error| format!("Failed to scan the library: {error}"))?;
     log_scan(&summary);
     let listener = TcpListener::bind(options.listen)
         .await
-        .map_err(|error| format!("{} で待ち受けできません（{error}）．", options.listen))?;
+        .map_err(|error| format!("Failed to listen on {}: {error}", options.listen))?;
     tokio::spawn(rescan_periodically(library.clone()));
     let guard = Guard::new(&options);
     match &guard {
         Guard::Access(access) => {
             tokio::spawn(access.clone().refresh_every(REFRESH_INTERVAL));
             println!(
-                "{} で待ち受けています．Cloudflare Access を通して開いてください．終了は Ctrl+C です．",
+                "Listening on {}. Open Volans through Cloudflare Access. Press Ctrl+C to stop.",
                 options.listen
             );
         }
         Guard::ThisMachine { .. } => {
             println!(
-                "http://{} を開いてください．終了は Ctrl+C です．",
+                "Open http://{} in your browser. Press Ctrl+C to stop.",
                 options.listen
             );
         }
@@ -64,19 +64,19 @@ async fn run(options: Options) -> Result<(), String> {
 
 fn open_library(options: &Options) -> Result<Arc<Library>, String> {
     let root = fs::canonicalize(&options.library)
-        .map_err(|error| format!("--library のフォルダを開けません（{error}）．"))?;
+        .map_err(|error| format!("Failed to open the --library folder: {error}"))?;
     if cli::is_inside(&options.data, &root)
-        .map_err(|error| format!("--data のフォルダを確かめられません（{error}）．"))?
+        .map_err(|error| format!("Failed to check the --data folder: {error}"))?
     {
-        return Err("--data には蔵書の外のフォルダを指定してください．".into());
+        return Err("--data must be a folder outside the library.".into());
     }
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&options.data)
-        .map_err(|error| format!("--data のフォルダを作れません（{error}）．"))?;
+        .map_err(|error| format!("Failed to create the --data folder: {error}"))?;
     let library = Library::open(root, &options.data)
-        .map_err(|error| format!("--data の保存内容を開けません（{error}）．"))?;
+        .map_err(|error| format!("Failed to open the contents of the --data folder: {error}"))?;
     Ok(Arc::new(library))
 }
 
