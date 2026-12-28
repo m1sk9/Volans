@@ -286,6 +286,11 @@ window.addEventListener("popstate", () => {
     location.reload();
   } else if (!trail.current) {
     trail.returned();
+    // The browser does not scroll to an entry whose place is kept here.
+    const kept = places.arrive(location.pathname, "back_forward", history.state);
+    if (kept) {
+      comeBack(library, kept);
+    }
   }
 });
 // Not `pagehide`, which does not tell going back from opening another address.

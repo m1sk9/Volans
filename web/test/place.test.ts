@@ -152,6 +152,15 @@ test("a list left for a search is found by going back, but not from a book", () 
   assert.equal(memory.arrive("/", "reload", state)?.scroll, 7);
 });
 
+test("going forward and back again finds the same place", () => {
+  const { memory } = tab();
+  const state = memory.leave(place({ opened: "", scroll: 7 }));
+
+  for (let times = 0; times < 3; times += 1) {
+    assert.equal(memory.arrive("/", "back_forward", state)?.scroll, 7);
+  }
+});
+
 test("another tab knows nothing of the places", () => {
   const { memory } = tab();
   const state = memory.leave(place());
