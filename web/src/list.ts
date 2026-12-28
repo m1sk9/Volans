@@ -47,7 +47,7 @@
       paper.className = "paper";
       paper.ariaHidden = "true";
       const title = document.createElement("b");
-      title.textContent = image.closest("a")?.querySelector(".name")?.textContent ?? "";
+      title.textContent = image.closest("li")?.querySelector(".name")?.textContent ?? "";
       const note = document.createElement("i");
       note.textContent = "No cover";
       paper.append(title, note);

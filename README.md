@@ -22,6 +22,7 @@ docker pull ghcr.io/m1sk9/volans:v0.1.0
 - **Images and PDFs**: Volans shows folders of images and PDF files as books in your browser.
 - **Right-Bound Reading**: Every book is right-bound, with two-page spreads, swipes and keyboard controls.
 - **Remembers Your Place**: Volans keeps your reading position, even after a folder or a PDF is renamed or moved.
+- **Authors**: Volans lists your books by author, taken from the topmost folders of your library.
 - **Search**: Volans finds books and pages by the names of books, folders and files.
 - **Read-Only Library**: Volans never writes to your library. Everything it stores goes to a separate folder.
 - **Cloudflare Access**: Volans can sit behind Cloudflare Access, and verifies that each request came through it.
@@ -38,6 +39,18 @@ A folder that directly contains images is one book, and so is a PDF file. Folder
 - Skips folders and PDFs changed within the last 60 seconds, as they may still be being copied, and picks them up later
 - Keeps the reading position when a folder or a PDF is renamed or moved; if its content changes at the same time, it becomes a different book
 
+### Authors
+
+**Books** and **Authors** at the top of the list switch between all books and the authors. The author of a book is the topmost folder it is in, so both `author/book` and `author/series/book` work.
+
+- Shows each author with the number of books and the first cover there is, in natural order
+- Collects the PDFs directly in the library under **No author**, at the end
+- Treats a topmost folder that directly contains images as an author too, with that book among the books of the author
+- Follows the names of the folders: after a rename and a rescan, the author has the new name and a new URL
+- Opens an author from the name below a book too, and returns from a book to the author it was opened from
+
+The URL of an author has an ID instead of the name. The IDs are made with a random key, `authors.key` in the folder given to `--data`. If the key is deleted or damaged, Volans makes a new one at the next start, and only the URLs of authors change; if it cannot be read, Volans does not start.
+
 ### Covers
 
 The first page of an image book becomes its cover, a JPEG of 800px on the long edge. It is made when it is first shown, made again when the first page changes, and deleted when the book is gone.
@@ -51,7 +64,10 @@ Searches the names of books, folders and files. Words separated by spaces must a
 
 - Ignores the differences between full-width and half-width, upper and lower case, and katakana and hiragana
 - Opens the book at the page when the match is a file name
-- Leaves no search words in URLs, the history or logs; the search is cleared when you return to the list from a book
+- Returns from a book to the results it was opened from, searched again, at the same place; going back from an author opened there does the same
+- Returns each book and author to its own search; a tab remembers the last 5, and an older one leads to the list without the search
+- Leaves no search words in URLs, the history or logs, only a random ID
+- Forgets a search when you clear it, and all searches of the tab when you leave them for a list with **Books**, **Authors** or its address, or close the browser tab
 
 | Key   | Action                 |
 | ----- | ---------------------- |

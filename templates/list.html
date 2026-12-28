@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Volans</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/list.js"></script>
+  <script type="module" src="/static/search.js"></script>
+</head>
+<body>
+{% include "icons.html" %}
+<div class="wall">
+  <header class="top">
+    <a class="logo" href="/">Volans</a>
+    <form class="search" id="search" role="search" method="post" action="/search">
+      <label class="vh" for="q">Search</label>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="q" name="q" type="search" maxlength="200" placeholder="Book, folder or file name" title="Search (/)" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+    </form>
+    <div class="tools">
+      <button type="button" class="tool" id="thumbs" aria-label="Hide covers" title="Hide covers">
+        <svg class="icon when-on" aria-hidden="true"><use href="#i-rows"/></svg>
+        <svg class="icon when-off" aria-hidden="true"><use href="#i-image"/></svg>
+      </button>
+      <form method="post" action="{{ tab.rescan() }}">
+        <button class="tool" aria-label="Rescan" title="Rescan"><svg class="icon" aria-hidden="true"><use href="#i-rescan"/></svg></button>
+      </form>
+    </div>
+  </header>
+  <nav class="tabs" aria-label="Views">
+    <a href="/"{% if tab.is_books() %} aria-current="page"{% endif %}>Books</a>
+    <a href="/authors"{% if tab.is_authors() %} aria-current="page"{% else if !tab.is_books() %} aria-current="true"{% endif %}>Authors</a>
+  </nav>
+  <main>
+    <h1 class="vh">{% block heading %}{% endblock %}</h1>
+    <p class="vh" id="found" role="status"></p>
+    <div id="results" hidden></div>
+    <div id="library">
+    {% block content %}{% endblock %}
+    </div>
+  </main>
+</div>
+</body>
+</html>

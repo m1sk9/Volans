@@ -31,10 +31,12 @@ const OWN: &[(&str, &str, &[u8])] = &[
     script!("pdf"),
     script!("progress"),
     script!("reader"),
+    script!("remember"),
     script!("renewal"),
     script!("search"),
     script!("spread"),
     script!("swipe"),
+    script!("trail"),
 ];
 
 pub fn own(name: &str) -> Option<Asset> {

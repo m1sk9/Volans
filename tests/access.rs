@@ -278,8 +278,11 @@ async fn everything_but_the_health_check_needs_a_token() {
     let (_, url) = serve_certs(certs(&[("a", KEY_A)])).await;
     let app = App::new(url, LONG);
     let id = &app.id;
+    let author = format!("/authors/{}", app.library.authors().unwrap()[0].id);
     for path in [
         "/",
+        "/authors",
+        &author,
         "/issues",
         "/search",
         &format!("/works/{id}"),

@@ -8,13 +8,16 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `src/reconcile.rs`: matches the works found with the known ones and follows renames (pure functions)
 - `src/store.rs`: SQLite. When you change the schema, raise `user_version` and write a migration
 - `src/thumb.rs`: measures and shrinks covers (pure functions). Raise `VERSION` when a change alters the output
+- `src/author.rs`: derives the authors from the paths of the works, and their IDs from a key kept in the data folder
 - `src/library.rs`: connects scanning and storage, reads the original pages, and keeps the thumbnails
 - `src/search.rs`: evens out spelling variants and searches (pure functions). The index stays in memory
 - `src/access.rs`: verifies the JWT of Cloudflare Access and refreshes the public keys
-- `src/web.rs`: HTTP. The HTML is in `templates/`. Add routes to `routes`; `router` wraps the verification around them
+- `src/web.rs`: HTTP. The HTML is in `templates/`; the pages of books and authors extend `list.html`. Add routes to `routes`; `router` wraps the verification around them
 - `src/assets.rs`: the embedded files of the pages. `build.rs` compiles `web/src/` with `tsc` and lists the files of pdf.js
 - `web/src/list.ts`: the list. It must run before the first paint, so `<head>` loads it as a classic script, not as a module
 - `web/src/search.ts`: the search box. The server renders the results as HTML
+- `web/src/remember.ts`: the searches a tab can return to, shared by the list and the reader. Does not touch the DOM
+- `web/src/trail.ts`: decides which search a list shows as the tab moves through its history. Does not touch the DOM
 - `web/src/reader.ts`: the reader. Keep the differences between images and PDFs inside `images.ts` and `pdf.ts`
 - `nav.ts`, `pages.ts`, `progress.ts`, `spread.ts`, `swipe.ts`, `layout.ts`, `renewal.ts`: the parts of the reader that do not touch the DOM
 - `web/vendor/`: pdf.js. Never edit it by hand; replace it by following the `README.md` in it

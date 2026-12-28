@@ -1,11 +1,11 @@
-<li class="work {{ work.shape() }}"><a href="/works/{{ work.id }}">
+<li class="work {{ work.shape() }}"><div class="item">
   {% if let Some(cover) = work.cover %}<img class="art" src="/api/works/{{ work.id }}/thumb" width="{{ cover.width }}" height="{{ cover.height }}" alt="" loading="lazy" decoding="async">
   {%- else %}<span class="paper" aria-hidden="true"><b>{{ work.title }}</b><i>{% if work.is_pdf %}PDF{% else %}No cover{% endif %}</i></span>
   {%- endif %}
   <span class="cap">
-    <span class="name">{% let name = &work.name %}{% include "marked.html" %}</span>
+    <span class="name"><a class="open" href="/works/{{ work.id }}{{ work.from() }}">{% let name = &work.name %}{% include "marked.html" %}</a></span>
     <span class="sub">
-      {% if !work.folder.is_empty() %}<span>{% let name = &work.folder %}{% include "marked.html" %}</span>{% endif %}
+      {% include "folder.html" %}
       <span>
         {%- if let Some(count) = work.page_count %}
           {%- if work.finished() %}Finished · {{ count }} page{{ count|pluralize }}
@@ -18,4 +18,4 @@
       </span>
     </span>
   </span>
-</a></li>
+</div></li>

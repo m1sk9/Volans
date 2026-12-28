@@ -1,0 +1,10 @@
+{% extends "list.html" %}
+{% block heading %}Authors{% endblock %}
+{% block content %}
+    <section aria-labelledby="all">
+      <h2 class="author" id="all">{{ name }}</h2>
+      <ul class="hang">
+        {% for work in works %}{% include "card.html" %}{% endfor %}
+      </ul>
+    </section>
+{% endblock %}
