@@ -1,8 +1,9 @@
+use crate::author::{self, Author, Key};
 use crate::media::{self, FileKind, ImageKind};
 use crate::natural::NaturalKey;
 use crate::scan::{self, Page, Scan};
 use crate::search::{self, Hits};
-use crate::store::{self, Store};
+use crate::store::{self, Entry, Store};
 use crate::thumb;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -67,12 +68,14 @@ pub enum Thumbnail {
 pub const THUMBNAIL_SHARES: u32 = 4;
 
 const THUMBNAILS: &str = "thumbs";
+const AUTHORS_KEY: &str = "authors.key";
 const UNFINISHED: &str = "tmp";
 
 pub struct Library {
     root: PathBuf,
     thumbnails: PathBuf,
     unfinished: AtomicU64,
+    authors_key: Key,
     index: Mutex<Option<search::Index>>,
     store: Mutex<Store>,
     summary: Mutex<Summary>,
@@ -94,6 +97,7 @@ impl Library {
             root,
             thumbnails,
             unfinished: AtomicU64::default(),
+            authors_key: Key::open(&data.join(AUTHORS_KEY))?,
             index: Mutex::default(),
             store: Mutex::new(store),
             summary: Mutex::default(),
@@ -107,6 +111,22 @@ impl Library {
 
     pub fn summary(&self) -> Summary {
         *lock(&self.summary)
+    }
+
+    /// The works in the library, in the order of the list.
+    pub fn works(&self) -> Result<Vec<Entry>, Error> {
+        let mut works = self.store().entries()?;
+        works
+            .sort_by_cached_key(|work| (NaturalKey::new(work.title.as_bytes()), work.path.clone()));
+        Ok(works)
+    }
+
+    pub fn authors(&self) -> Result<Vec<Author>, Error> {
+        Ok(author::group(&self.authors_key, self.works()?))
+    }
+
+    pub fn author_id(&self, path: &[u8], is_pdf: bool) -> String {
+        self.authors_key.id(author::name(path, is_pdf))
     }
 
     pub fn rescan(&self) -> Result<Summary, Error> {
