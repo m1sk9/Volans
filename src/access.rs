@@ -67,6 +67,9 @@ pub struct Source {
     pub timeout: Duration,
     /// The least time between two downloads, whatever asks for them.
     pub min_interval: Duration,
+    /// The same after a failure. Not as long, because without the right key
+    /// even the owner is locked out until the next download.
+    pub retry_interval: Duration,
 }
 
 impl Source {
@@ -75,6 +78,7 @@ impl Source {
             url: format!("{}/cdn-cgi/access/certs", settings.issuer()),
             timeout: Duration::from_secs(5),
             min_interval: Duration::from_secs(60),
+            retry_interval: Duration::from_secs(5),
         }
     }
 
@@ -155,7 +159,7 @@ pub struct Access {
     source: Source,
     validation: Validation,
     keys: RwLock<HashMap<String, DecodingKey>>,
-    last_download: Arc<Mutex<Option<Instant>>>,
+    next_download: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Access {
@@ -170,7 +174,7 @@ impl Access {
             source,
             validation,
             keys: RwLock::default(),
-            last_download: Arc::default(),
+            next_download: Arc::default(),
         }
     }
 
@@ -219,21 +223,27 @@ impl Access {
     /// Downloads the keys, unless that happened a moment ago or, while waiting
     /// for another download, `wanted` has arrived.
     async fn refresh(self: &Arc<Self>, wanted: Option<&str>) {
-        let mut last = self.last_download.clone().lock_owned().await;
+        let mut next = self.next_download.clone().lock_owned().await;
         let arrived = wanted.is_some_and(|kid| self.key(kid).is_some());
-        if arrived || last.is_some_and(|at| at.elapsed() < self.source.min_interval) {
+        if arrived || next.is_some_and(|at| Instant::now() < at) {
             return;
         }
         let access = self.clone();
         // The lock moves into the work itself: when the browser gives up, the
         // request is dropped but the download goes on, and others wait for it.
         let work = tokio::task::spawn_blocking(move || {
-            *last = Some(Instant::now());
-            match access.source.download() {
+            let source = &access.source;
+            *next = Some(Instant::now() + source.min_interval);
+            match source.download() {
                 Ok(keys) => {
                     *access.keys.write().unwrap_or_else(PoisonError::into_inner) = keys;
                 }
-                Err(error) => tracing::warn!(%error, "could not get the Access keys"),
+                Err(error) => {
+                    // Not counted from the start: a download that ran into the
+                    // time limit would be followed by the next one at once.
+                    *next = Some(Instant::now() + source.retry_interval);
+                    tracing::warn!(%error, "could not get the Access keys");
+                }
             }
         });
         if work.await.is_err() {
@@ -262,6 +272,7 @@ mod tests {
         let source = Source::of(&Settings::new("team.cloudflareaccess.com", TAG).unwrap());
         assert_eq!(REFRESH_INTERVAL, Duration::from_secs(60 * 60));
         assert_eq!(source.min_interval, Duration::from_secs(60));
+        assert_eq!(source.retry_interval, Duration::from_secs(5));
         assert_eq!(source.timeout, Duration::from_secs(5));
     }
 

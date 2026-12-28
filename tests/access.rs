@@ -28,6 +28,7 @@ const TEAM: &str = "team.cloudflareaccess.com";
 const ISSUER: &str = "https://team.cloudflareaccess.com";
 const TAG: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const LONG: Duration = Duration::from_secs(3600);
+const RETRY: Duration = Duration::from_millis(300);
 
 async fn soon<T>(work: impl Future<Output = T>) -> T {
     let limit = Duration::from_secs(10);
@@ -115,6 +116,7 @@ impl App {
             url,
             timeout: Duration::from_millis(500),
             min_interval,
+            retry_interval: min_interval.min(RETRY),
         };
         let access = Arc::new(Access::new(&Settings::new(TEAM, TAG).unwrap(), source));
         Self {
@@ -470,6 +472,24 @@ async fn nothing_opens_without_any_key() {
     }
 }
 
+#[tokio::test]
+async fn only_a_failed_download_is_soon_followed_by_another() {
+    let (server, url) = serve_certs(String::new()).await;
+    let app = App::new(url, LONG);
+    assert_eq!(app.open(&valid("a", KEY_A)).await, StatusCode::FORBIDDEN);
+    server.set(StatusCode::OK, certs(&[("a", KEY_A)]));
+    assert_eq!(app.open(&valid("a", KEY_A)).await, StatusCode::FORBIDDEN);
+    assert_eq!(server.downloads(), 1);
+
+    tokio::time::sleep(RETRY + RETRY / 3).await;
+    assert_eq!(app.open(&valid("a", KEY_A)).await, StatusCode::OK);
+    assert_eq!(server.downloads(), 2);
+
+    tokio::time::sleep(RETRY + RETRY / 3).await;
+    app.open(&valid("unknown", KEY_A)).await;
+    assert_eq!(server.downloads(), 2);
+}
+
 // One thread: a download that blocked it would stop everything else.
 #[tokio::test(flavor = "current_thread")]
 async fn a_silent_key_server_holds_up_neither_the_app_nor_the_request_for_long() {
@@ -488,6 +508,10 @@ async fn a_silent_key_server_holds_up_neither_the_app_nor_the_request_for_long()
 
     assert!(soon(waiting).await.unwrap().is_err());
     assert!(started.elapsed() < Duration::from_secs(5));
+
+    // The wait before the next download starts only now.
+    let status = tokio::time::timeout(RETRY / 2, app.open(&valid("a", KEY_A))).await;
+    assert_eq!(status, Ok(StatusCode::FORBIDDEN));
 }
 
 #[tokio::test]
