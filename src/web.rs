@@ -127,7 +127,9 @@ async fn log_and_harden(request: Request, next: Next) -> Response {
 
 async fn only_the_allowed(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     let allowed = match &guard {
-        Guard::ThisMachine { port } => is_known_host(request.headers(), *port),
+        Guard::ThisMachine { port } => {
+            is_known_host(request.headers(), *port) && !came_through_cloudflare(request.headers())
+        }
         // Not checking the host here: a page that points its own name at this
         // server gets no token, and a health check comes with a bare address.
         Guard::Access(access) => {
@@ -147,6 +149,14 @@ fn is_known_host(headers: &HeaderMap, port: u16) -> bool {
     ["127.0.0.1", "localhost"]
         .iter()
         .any(|name| host == Some(&format!("{name}:{port}")))
+}
+
+/// A tunnel on this machine can rewrite the host to the one expected here, so
+/// the host alone does not show that the request started on this machine.
+fn came_through_cloudflare(headers: &HeaderMap) -> bool {
+    ["cf-ray", "cf-connecting-ip", access::HEADER]
+        .iter()
+        .any(|name| headers.contains_key(*name))
 }
 
 fn is_health_check(request: &Request) -> bool {

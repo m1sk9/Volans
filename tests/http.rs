@@ -677,6 +677,22 @@ async fn requests_from_other_sites_are_refused() {
 }
 
 #[tokio::test]
+async fn requests_from_a_cloudflare_tunnel_are_refused_without_authentication() {
+    let app = App::new();
+    assert_eq!(app.get("/").await.status(), StatusCode::OK);
+    for name in ["Cf-Ray", "Cf-Connecting-Ip", "Cf-Access-Jwt-Assertion"] {
+        for (path, value) in [("/", "a"), ("/", ""), ("/healthz", "a")] {
+            let request = request(Method::GET, path)
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap();
+            let status = app.send(request).await.status();
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name} {path}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn using_the_app_never_changes_the_library() {
     let app = App::new();
     app.replace_cover(&picture(30, 40));

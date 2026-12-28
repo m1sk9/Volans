@@ -148,6 +148,9 @@ Open Volans at the host name of your Access application. A request that reaches 
 > [!IMPORTANT]
 > With `--no-auth`, Volans listens only on 127.0.0.1, even inside a container. Publishing a port with `-p` does not make it reachable. The container works only on a Linux host whose network it shares, and only from a browser on that same host.
 
+> [!WARNING]
+> Never connect a tunnel or a reverse proxy to Volans while it runs with `--no-auth`. It could let anybody read your library. Volans refuses requests that carry the headers of Cloudflare, but it cannot recognize other proxies. Use [Cloudflare Access](#cloudflare-access) instead.
+
 ```shell
 docker run --rm --init --network host \
   --mount type=bind,src=<library>,dst=/library,readonly \
