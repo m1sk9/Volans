@@ -65,7 +65,9 @@ Searches the names of books, folders and files. Words separated by spaces must a
 - Ignores the differences between full-width and half-width, upper and lower case, and katakana and hiragana
 - Opens the book at the page when the match is a file name
 - Returns from a book to the results it was opened from, searched again, at the same place; going back from an author opened there does the same
-- Leaves no search words in URLs, the history or logs; the tab remembers them until you leave the search or close the tab
+- Returns each book and author to its own search; a tab remembers the last 5, and an older one leads to the list without the search
+- Leaves no search words in URLs, the history or logs, only a random ID
+- Forgets a search when you clear it, and all searches of the tab when you leave them for a list with **Books**, **Authors** or its address, or close the browser tab
 
 | Key   | Action                 |
 | ----- | ---------------------- |
