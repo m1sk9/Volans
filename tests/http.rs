@@ -545,6 +545,8 @@ async fn every_list_has_a_way_back_to_the_top_that_starts_hidden() {
         let button = button.unwrap();
         assert!(button.contains(r#"aria-label="Back to top""#));
         assert!(button.ends_with(" hidden"));
+        // Without `tabindex` the header would not take the focus from the button.
+        assert!(list.contains(r#"id="header" tabindex="-1">"#));
     }
     assert_eq!(app.get("/static/top.js").await.status(), StatusCode::OK);
 
