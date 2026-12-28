@@ -1,41 +1,56 @@
-const KEY = "volans.search";
+const KEY = "volans.searches";
+const KEPT = 5;
 const LIST = /^\/(authors(\/[0-9a-f]{32})?)?$/;
+const ID = /^[0-9a-f]{16}$/;
 
-/** A search to return to from a book. */
+/** A search to return to from a book or an author. */
 export interface Search {
+  /** Random. It stands for the words in the history and in the URLs of books. */
+  id: string;
   /** The page it was made on. */
   path: string;
   query: string;
   scroll: number;
-  /** The link of the result opened last. */
+  /** The link of the book in the result used last, even if its author was opened. */
   chosen: string | null;
-  /** The page of an author opened from there; it does not end the search. */
+  /** The page of the author opened last, unless a book was opened since. */
   followed: string | null;
-  /** Whether the next page to load is on the way back to it. */
-  returning: boolean;
+}
+
+interface Stored {
+  /** The one used last is at the end. */
+  searches: Search[];
+  /** The search that the next list to load returns to. */
+  next: string | null;
 }
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
+
+export function newId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 function isSearch(value: unknown): value is Search {
   const search = value as Search | null;
   return (
     typeof search === "object" &&
     search !== null &&
+    typeof search.id === "string" &&
+    ID.test(search.id) &&
     typeof search.path === "string" &&
     LIST.test(search.path) &&
     typeof search.query === "string" &&
-    search.query !== "" &&
+    search.query.trim() !== "" &&
     typeof search.scroll === "number" &&
     (search.chosen === null || typeof search.chosen === "string") &&
-    (search.followed === null || typeof search.followed === "string") &&
-    typeof search.returning === "boolean"
+    (search.followed === null || typeof search.followed === "string")
   );
 }
 
 /**
- * Keeps the search of this tab. Not in the URL or `history.state`, because the
- * browser writes both to its history.
+ * Keeps the last searches of this tab. The words are only here and not in URLs
+ * or `history.state`, because the browser writes both to its history.
  *
  * `open` instead of the storage itself: a browser that blocks storage throws as
  * soon as it is looked up. Then nothing is kept.
@@ -47,39 +62,63 @@ export class SearchMemory {
     this.#open = open;
   }
 
-  load(): Search | null {
-    try {
-      const search: unknown = JSON.parse(this.#open().getItem(KEY) ?? "null");
-      return isSearch(search) ? search : null;
-    } catch {
-      return null;
-    }
+  load(id: string | null): Search | null {
+    return this.#read().searches.find((search) => search.id === id) ?? null;
   }
 
   save(search: Search): void {
-    try {
-      this.#open().setItem(KEY, JSON.stringify(search));
-    } catch {}
+    const { searches, next } = this.#read();
+    const others = searches.filter(({ id }) => id !== search.id);
+    this.#write({ searches: [...others, search].slice(-KEPT), next });
   }
 
-  forget(): void {
-    try {
-      this.#open().removeItem(KEY);
-    } catch {}
+  drop(id: string): void {
+    const { searches, next } = this.#read();
+    this.#write({ searches: searches.filter((search) => search.id !== id), next });
   }
 
-  /** The search to show again on a page that has just loaded. One that was left is dropped. */
-  resume(page: { path: string; navigation: string; searched: boolean }): Search | null {
-    const search = this.load();
-    // A page can also be reached by going back to before the search, or by
-    // choosing the list itself, which leaves the search.
-    const again = page.navigation === "reload" || page.navigation === "back_forward";
-    if (search?.path === page.path && (search.returning || (again && page.searched))) {
-      return { ...search, returning: false };
+  clear(): void {
+    this.#write({ searches: [], next: null });
+  }
+
+  /** Makes the next list to load return to a search. */
+  returnTo(id: string): void {
+    this.#write({ ...this.#read(), next: id });
+  }
+
+  /** The search to return to, only once. */
+  takeNext(): Search | null {
+    const { searches, next } = this.#read();
+    if (next !== null) {
+      this.#write({ searches, next: null });
     }
-    if (search?.followed !== page.path) {
-      this.forget();
+    return this.load(next);
+  }
+
+  /** The search whose results led to the page of an author. */
+  leadingTo(path: string): Search | null {
+    return this.#read().searches.findLast(({ followed }) => followed === path) ?? null;
+  }
+
+  #read(): Stored {
+    try {
+      const stored = JSON.parse(this.#open().getItem(KEY) ?? "null") as Partial<Stored> | null;
+      return {
+        searches: Array.isArray(stored?.searches) ? stored.searches.filter(isSearch) : [],
+        next: typeof stored?.next === "string" ? stored.next : null,
+      };
+    } catch {
+      return { searches: [], next: null };
     }
-    return null;
+  }
+
+  #write(stored: Stored): void {
+    try {
+      if (stored.searches.length === 0) {
+        this.#open().removeItem(KEY);
+      } else {
+        this.#open().setItem(KEY, JSON.stringify(stored));
+      }
+    } catch {}
   }
 }

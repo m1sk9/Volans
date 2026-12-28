@@ -477,16 +477,11 @@ async fn a_search_finds_works_and_pages_in_any_spelling() {
 
     let found = app.search("がらす　a").await;
     assert!(found.contains("<mark>ガラス</mark>の海"));
-    assert!(
-        found.contains("?from=search\"")
-            && found.contains("(1)")
-            && !found.contains("Files matching")
-    );
+    assert!(!found.contains("?") && found.contains("(1)") && !found.contains("Files matching"));
 
     let found = app.search("wave 海").await;
     assert!(found.contains("#page=2\"") && found.contains("<mark>ＷＡＶＥ</mark>.png"));
     assert!(!found.contains("Books and folders matching"));
-    assert!(found.contains("?from=search#page=2\""));
     let link = &between(&found, "<a class=\"open\" href=\"", "#")[0];
     let reader = app.html(link).await;
     assert!(reader.contains("id=\"list\" href=\"/\""));

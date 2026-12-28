@@ -1,4 +1,5 @@
 import { type Search, SearchMemory } from "./remember.ts";
+import { SearchTrail } from "./trail.ts";
 
 const DELAY = 200;
 
@@ -17,28 +18,12 @@ const library = element("library", HTMLElement);
 const found = element("found", HTMLElement);
 
 let timer: ReturnType<typeof setTimeout> | undefined;
-let asking = new AbortController();
 /** `null` after a failure, so that the same words can be tried again. */
 let asked: string | null = "";
 
-const memory = new SearchMemory(() => sessionStorage);
-let current: Search | null = null;
+const trail = new SearchTrail(new SearchMemory(() => sessionStorage), history, location.pathname);
 let settled = false;
-
-function remember(search: Search | null): void {
-  current = search;
-  settled = false;
-  if (search) {
-    memory.save(search);
-  } else {
-    memory.forget();
-  }
-  // Tells this page from earlier ones without a search. Never the words: the
-  // browser may write this to its history.
-  history.replaceState(search && { searched: true }, "");
-  // The browser would scroll before the results are there.
-  history.scrollRestoration = search ? "manual" : "auto";
-}
+let rescanning = false;
 
 function returnTo({ scroll, chosen, followed }: Search): void {
   // By the book even for the link to its author, which other cards have too.
@@ -66,40 +51,45 @@ function fail(reason: string): void {
   display([notice], reason);
 }
 
-/**
- * Leaves the results for the page they are on. The browser would replace the
- * page by itself then, and the results could not be reached by going back.
- */
-function showLibrary(left: Search): void {
-  memory.save({ ...left, scroll: scrollY });
-  current = null;
+/** What the page shows without a search. */
+function showLibrary(): void {
+  clearTimeout(timer);
+  settled = false;
   asked = "";
   input.value = "";
-  history.pushState(null, "");
   history.scrollRestoration = "auto";
   display(null);
-  scrollTo(0, 0);
+}
+
+function show(search: Search): void {
+  trail.show(search);
+  settled = false;
+  // The browser would scroll before the results are there.
+  history.scrollRestoration = "manual";
+}
+
+/** Tells the reader which search to return to. */
+function addSearch(id: string): void {
+  for (const link of results.querySelectorAll<HTMLAnchorElement>(".open")) {
+    const { pathname, hash } = link;
+    link.setAttribute("href", `${pathname}?search=${id}${hash}`);
+  }
 }
 
 /** `back` is a search made before, to show as it was left. */
-async function search(back?: Search): Promise<void> {
+async function ask(back?: Search): Promise<void> {
   clearTimeout(timer);
   const query = input.value.trim();
   if (query === asked) {
     return;
   }
   asked = query;
-  asking.abort();
   if (!query) {
-    remember(null);
-    display(null);
+    trail.end();
+    showLibrary();
     return;
   }
-  remember(
-    back ?? { path: location.pathname, query, scroll: 0, chosen: null, followed: null, returning: false },
-  );
-  asking = new AbortController();
-  const { signal } = asking;
+  const { search, signal } = trail.ask(query, back);
   try {
     // In the body, because a URL ends up in histories and logs.
     const response = await fetch("/search", {
@@ -109,13 +99,14 @@ async function search(back?: Search): Promise<void> {
       // Cloudflare Access sends whoever is no longer signed in to another site.
       redirect: "manual",
     });
+    if (signal.aborted) {
+      return;
+    }
     if (response.type === "opaqueredirect" || response.status === 403) {
       asked = null;
-      if (current) {
-        // Signing in leads back here as if the page was opened anew.
-        current.returning = true;
-        memory.save(current);
-      }
+      show(search);
+      // Signing in leads back here as if the page was opened anew.
+      trail.comeBack();
       fail("Search failed. Your sign-in may have expired. Reload the page to sign in again.");
       return;
     }
@@ -127,7 +118,9 @@ async function search(back?: Search): Promise<void> {
       return;
     }
     const headings = [...page.querySelectorAll("h2, .notice")];
+    show(search);
     display([...page.body.childNodes], headings.map((heading) => heading.textContent).join(" "));
+    addSearch(search.id);
     settled = true;
     if (back) {
       returnTo(back);
@@ -137,6 +130,7 @@ async function search(back?: Search): Promise<void> {
   } catch {
     if (!signal.aborted) {
       asked = null;
+      show(search);
       fail("Failed to search. Check that the server is running.");
     }
   }
@@ -148,15 +142,15 @@ input.addEventListener("input", (event) => {
     return;
   }
   clearTimeout(timer);
-  timer = setTimeout(() => void search(), DELAY);
+  timer = setTimeout(() => void ask(), DELAY);
 });
 input.addEventListener("compositionend", () => {
   clearTimeout(timer);
-  timer = setTimeout(() => void search(), DELAY);
+  timer = setTimeout(() => void ask(), DELAY);
 });
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  void search();
+  void ask();
 });
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) {
@@ -165,60 +159,67 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "/" && event.target !== input) {
     event.preventDefault();
     input.focus();
-  } else if (event.key === "Escape" && input.value) {
+  } else if (event.key === "Escape" && !event.repeat && input.value) {
     input.value = "";
-    void search();
+    void ask();
   }
 });
 
 results.addEventListener("click", (event) => {
   const link = event.target instanceof Element ? event.target.closest("a") : null;
-  if (link && current) {
-    current.chosen = bookOf(link.closest("li"));
-    current.followed = link.classList.contains("by") ? link.getAttribute("href") : null;
-    memory.save(current);
-    const elsewhere = event.metaKey || event.ctrlKey || event.shiftKey;
-    if (current.followed === location.pathname && !elsewhere) {
-      event.preventDefault();
-      showLibrary(current);
-    }
+  if (!link) {
+    return;
+  }
+  const book = bookOf(link.closest("li"));
+  const author = link.classList.contains("by") ? link.pathname : null;
+  const elsewhere = event.metaKey || event.ctrlKey || event.shiftKey;
+  if (!elsewhere) {
+    clearTimeout(timer);
+  }
+  if (trail.open(book, author, scrollY, elsewhere)) {
+    event.preventDefault();
+    showLibrary();
+    scrollTo(0, 0);
   }
 });
 window.addEventListener("popstate", () => {
-  // Between the results and the author shown by `showLibrary`.
-  if ((history.state?.searched === true) !== (current !== null)) {
+  if (trail.isElsewhere()) {
     // The browser has already scrolled for the other one.
     settled = false;
     location.reload();
   }
 });
+// Not `pagehide`, which does not tell going back from opening another address.
+window.navigation?.addEventListener("navigate", (event) => trail.leave(event));
 document.addEventListener("submit", (event) => {
   // The page comes back after a rescan, which is no reason to lose the search.
-  if (event.target !== form && current) {
-    current.returning = true;
+  if (event.target !== form) {
+    rescanning = true;
   }
 });
 window.addEventListener("pagehide", () => {
-  if (current) {
-    // Before the results are there, the place to return to is still ahead.
-    memory.save(settled ? { ...current, scroll: scrollY } : current);
+  // Before the results are there, the place to return to is still ahead.
+  if (settled) {
+    trail.scrolled(scrollY);
+  }
+  if (rescanning) {
+    trail.comeBack();
   }
 });
 window.addEventListener("pageshow", (event) => {
   // Kept by the browser as it was: the library may have changed since.
-  if (event.persisted && current) {
+  if (event.persisted && trail.current) {
     location.reload();
   }
 });
 
 const [navigation] = performance.getEntriesByType("navigation");
-const left = memory.resume({
-  path: location.pathname,
-  navigation: navigation instanceof PerformanceNavigationTiming ? navigation.type : "",
-  searched: history.state?.searched === true,
-});
+const left = trail.arrive(
+  navigation instanceof PerformanceNavigationTiming ? navigation.type : "navigate",
+);
 if (left) {
   library.hidden = true;
+  history.scrollRestoration = "manual";
   input.value = left.query;
-  void search(left);
+  void ask(left);
 }

@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Search, SearchMemory } from "../src/remember.ts";
+import { type Search, SearchMemory, newId } from "../src/remember.ts";
 
 const AUTHOR = `/authors/${"0f".repeat(16)}`;
+const ID = "0123456789abcdef";
 const SEARCH: Search = {
+  id: ID,
   path: "/",
   query: "made up",
   scroll: 120,
-  chosen: "/works/a?from=search",
+  chosen: `/works/a?search=${ID}`,
   followed: null,
-  returning: false,
 };
 
 function tab() {
@@ -22,60 +23,57 @@ function tab() {
   return { values, memory: new SearchMemory(() => storage) };
 }
 
-test("a book returns to the search on the page where it was made", () => {
+test("a search is found by its ID on every kind of list", () => {
   for (const path of ["/", "/authors", AUTHOR]) {
     const { memory } = tab();
-    memory.save({ ...SEARCH, path, returning: true });
-    const resumed = memory.resume({ path, navigation: "navigate", searched: false });
-    assert.deepEqual(resumed, { ...SEARCH, path });
+    memory.save({ ...SEARCH, path });
+    assert.deepEqual(memory.load(ID), { ...SEARCH, path });
+    assert.equal(memory.load(newId()), null);
+    assert.equal(memory.load(null), null);
   }
 });
 
-test("going back and reloading bring the search back", () => {
-  for (const navigation of ["back_forward", "reload"]) {
-    const { memory } = tab();
-    memory.save(SEARCH);
-    assert.deepEqual(memory.resume({ path: "/", navigation, searched: true }), SEARCH);
+test("only the five searches used last are kept", () => {
+  const { memory } = tab();
+  const ids = Array.from({ length: 6 }, newId);
+  assert.equal(new Set(ids).size, 6);
+  for (const id of ids.slice(0, 5)) {
+    memory.save({ ...SEARCH, id });
   }
+  memory.save({ ...SEARCH, id: ids[0]!, scroll: 7 });
+  memory.save({ ...SEARCH, id: ids[5]! });
+  assert.deepEqual(
+    ids.map((id) => memory.load(id) !== null),
+    [true, false, true, true, true, true],
+  );
+  assert.equal(memory.load(ids[0]!)?.scroll, 7);
 });
 
-test("leaving the search forgets the words", () => {
-  for (const page of [
-    { path: "/", navigation: "navigate", searched: false },
-    { path: "/authors", navigation: "navigate", searched: false },
-    // Back to before the search.
-    { path: "/", navigation: "back_forward", searched: false },
-    { path: "/authors", navigation: "back_forward", searched: true },
-  ]) {
+test("the search to return to is given once", () => {
+  const { memory } = tab();
+  memory.save(SEARCH);
+  assert.equal(memory.takeNext(), null);
+  memory.returnTo(ID);
+  assert.deepEqual(memory.takeNext(), SEARCH);
+  assert.equal(memory.takeNext(), null);
+});
+
+test("nothing is left in the storage after the last search", () => {
+  for (const end of ["drop", "clear"] as const) {
     const { memory, values } = tab();
     memory.save(SEARCH);
-    assert.equal(memory.resume(page), null);
+    memory.returnTo(ID);
+    memory[end](ID);
     assert.equal(values.size, 0);
   }
 });
 
-test("the page of an author opened from the results does not end the search", () => {
-  // The same page can also be where the search was made.
-  for (const path of ["/", AUTHOR]) {
-    const { memory } = tab();
-    const search = { ...SEARCH, path, followed: AUTHOR };
-    memory.save(search);
-    for (const navigation of ["navigate", "reload", "back_forward"]) {
-      assert.equal(memory.resume({ path: AUTHOR, navigation, searched: false }), null);
-    }
-    assert.deepEqual(memory.resume({ path, navigation: "back_forward", searched: true }), search);
-
-    assert.equal(memory.resume({ path: "/authors", navigation: "navigate", searched: false }), null);
-    assert.equal(memory.load(), null);
-  }
-});
-
-test("each tab has a search of its own", () => {
+test("each tab has searches of its own", () => {
   const [one, other] = [tab().memory, tab().memory];
   one.save(SEARCH);
-  assert.equal(other.load(), null);
-  other.forget();
-  assert.deepEqual(one.load(), SEARCH);
+  assert.equal(other.load(ID), null);
+  other.clear();
+  assert.deepEqual(one.load(ID), SEARCH);
 });
 
 test("without storage nothing is kept and nothing fails", () => {
@@ -83,23 +81,29 @@ test("without storage nothing is kept and nothing fails", () => {
     throw new Error("blocked");
   });
   memory.save(SEARCH);
-  assert.equal(memory.load(), null);
-  assert.equal(memory.resume({ path: "/", navigation: "reload", searched: true }), null);
+  memory.returnTo(ID);
+  assert.equal(memory.load(ID), null);
+  assert.equal(memory.takeNext(), null);
 });
 
 test("anything but a search made on a list is ignored", () => {
-  for (const stored of [
-    "{",
-    "null",
-    "1",
-    "{}",
-    JSON.stringify({ ...SEARCH, query: "" }),
-    JSON.stringify({ ...SEARCH, scroll: "1" }),
-    JSON.stringify({ ...SEARCH, path: "//evil.example" }),
-    JSON.stringify({ ...SEARCH, path: "javascript:alert(1)" }),
+  const { memory, values } = tab();
+  memory.save(SEARCH);
+  const [key] = values.keys();
+  for (const stored of ["{", "null", "1", "{}", '{"searches":1}', '{"searches":[null,1,{}]}']) {
+    values.set(key!, stored);
+    assert.equal(memory.load(ID), null);
+  }
+  for (const wrong of [
+    { id: "made up" },
+    { query: "" },
+    { query: " \u3000\t" },
+    { scroll: "1" },
+    { path: "//evil.example" },
+    { path: "javascript:alert(1)" },
   ]) {
-    const { memory, values } = tab();
-    values.set("volans.search", stored);
-    assert.equal(memory.load(), null);
+    values.set(key!, JSON.stringify({ searches: [{ ...SEARCH, ...wrong }], next: ID }));
+    assert.equal(memory.load(ID), null);
+    assert.equal(memory.takeNext(), null);
   }
 });

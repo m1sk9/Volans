@@ -1,0 +1,320 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SearchMemory } from "../src/remember.ts";
+import { type Asking, SearchTrail, goesBackTo } from "../src/trail.ts";
+
+const X = `/authors/${"0a".repeat(16)}`;
+const ORIGIN = "https://volans.example";
+
+interface Entry {
+  path: string;
+  state: unknown;
+  /** The search in the URL of a book. */
+  search?: string | null;
+}
+
+/** A tab of a browser, with the pages of Volans as `search.ts` and `reader.ts` drive them. */
+class Tab {
+  readonly values = new Map<string, string>();
+  entries: Entry[] = [];
+  at = -1;
+  /** Sends the next page through a sign-in, which replaces its entry. */
+  expired = false;
+  trail!: SearchTrail;
+  readonly #memory = new SearchMemory(() => ({
+    getItem: (key) => this.values.get(key) ?? null,
+    setItem: (key, value) => void this.values.set(key, value),
+    removeItem: (key) => void this.values.delete(key),
+  }));
+
+  constructor(path = "/") {
+    this.visit(path);
+  }
+
+  get entry(): Entry {
+    return this.entries[this.at]!;
+  }
+
+  /** The words of the results on the screen. */
+  get words(): string | null {
+    return this.trail.current?.query ?? null;
+  }
+
+  visit(path: string, search?: string | null): void {
+    this.entries = [...this.entries.slice(0, this.at + 1), { path, state: null, search }];
+    this.at += 1;
+    this.#load("navigate");
+  }
+
+  /** Follows a link to the page it is on, which replaces the entry but keeps its state. */
+  visitAgain(): void {
+    this.#load("navigate");
+  }
+
+  #load(type: string): void {
+    if (this.expired) {
+      this.expired = false;
+      this.entry.state = null;
+      type = "navigate";
+    }
+    if (this.entry.path.startsWith("/works/")) {
+      return;
+    }
+    const tab = this;
+    const history = {
+      get state(): unknown {
+        return tab.entry.state;
+      },
+      replaceState: (state: unknown) => void (this.entry.state = state),
+      pushState: (state: unknown) => {
+        this.entries = [...this.entries.slice(0, this.at + 1), { path: this.entry.path, state }];
+        this.at += 1;
+      },
+    };
+    this.trail = new SearchTrail(this.#memory, history, this.entry.path);
+    const left = this.trail.arrive(type);
+    if (left) {
+      this.answer(this.trail.ask(left.query, left));
+    }
+  }
+
+  ask(query: string): Asking {
+    return this.trail.ask(query);
+  }
+
+  answer({ search, signal }: Asking): void {
+    if (!signal.aborted) {
+      this.trail.show(search);
+    }
+  }
+
+  search(query: string): void {
+    this.answer(this.ask(query));
+  }
+
+  openBook(name = "a"): void {
+    const search = this.trail.current?.id;
+    this.trail.open(`/works/${name}`, null, 50, false);
+    this.visit(`/works/${name}`, search ?? null);
+  }
+
+  openAuthor(path: string): void {
+    if (!this.trail.open("/works/a", path, 50, false)) {
+      this.visit(path);
+    }
+  }
+
+  /** `Esc` in the reader. */
+  escape(): void {
+    const search = this.#memory.load(this.entry.search ?? null);
+    if (search) {
+      this.#memory.returnTo(search.id);
+    }
+    this.visit(search?.path ?? "/");
+  }
+
+  go(by: number): void {
+    const target = this.entries[this.at + by]!;
+    const event = { navigationType: "traverse", destination: { url: ORIGIN + target.path } };
+    const inBook = this.entry.path.startsWith("/works/");
+    if (inBook) {
+      const search = this.#memory.load(this.entry.search ?? null);
+      if (search && goesBackTo(search.path, event)) {
+        this.#memory.returnTo(search.id);
+      }
+    } else {
+      this.trail.leave(event);
+    }
+    const samePage = !inBook && this.entry.path === target.path;
+    this.at += by;
+    if (!samePage || this.trail.isElsewhere()) {
+      this.#load("back_forward");
+    }
+  }
+
+  reload(): void {
+    this.#load("reload");
+  }
+
+  get stored(): string {
+    return [...this.values.values()].join();
+  }
+}
+
+test("a book returns to its own search after another one", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openBook();
+  tab.escape();
+  assert.equal(tab.words, "wave");
+  tab.search("stone");
+  tab.go(-1);
+  tab.escape();
+  assert.equal(tab.words, "wave");
+});
+
+test("going back passes the results of each search", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openAuthor(X);
+  assert.equal(tab.words, null);
+  tab.search("stone");
+  tab.openBook();
+  tab.go(-1);
+  assert.equal(tab.words, "stone");
+  tab.go(-1);
+  assert.equal(tab.words, "wave");
+  tab.go(1);
+  assert.equal(tab.words, "stone");
+});
+
+test("ending a search keeps the one that led to the page", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openAuthor(X);
+  tab.search("stone");
+  tab.trail.end();
+  assert.equal(tab.stored.includes("stone"), false);
+  tab.go(-1);
+  assert.equal(tab.words, "wave");
+});
+
+test("results come back after a sign-in on the way", () => {
+  for (const leave of [
+    (tab: Tab) => tab.escape(),
+    (tab: Tab) => tab.go(-1),
+  ]) {
+    const tab = new Tab();
+    tab.search("wave");
+    tab.openBook();
+    tab.expired = true;
+    leave(tab);
+    assert.equal(tab.words, "wave");
+  }
+
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openAuthor(X);
+  tab.expired = true;
+  tab.go(-1);
+  assert.equal(tab.words, "wave");
+});
+
+test("opening a list by its address from a book does not bring the search back", () => {
+  for (const path of ["/", "/authors"]) {
+    const tab = new Tab();
+    tab.search("wave");
+    tab.openBook();
+    tab.visit(path);
+    assert.equal(tab.words, null);
+    assert.equal(tab.values.size, 0);
+  }
+});
+
+test("reloading keeps the results", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.reload();
+  assert.equal(tab.words, "wave");
+});
+
+test("a link to the page of the results leaves the search", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openBook();
+  tab.escape();
+  tab.visitAgain();
+  assert.equal(tab.words, null);
+  assert.equal(tab.values.size, 0);
+});
+
+test("a sign-in that keeps the kind of navigation still leads to the results", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openBook();
+  tab.entries[0]!.state = null;
+  tab.go(-1);
+  assert.equal(tab.words, "wave");
+});
+
+test("going back to before the search forgets it", () => {
+  const tab = new Tab("/authors");
+  tab.visit("/");
+  tab.search("wave");
+  tab.go(-1);
+  assert.equal(tab.words, null);
+  assert.equal(tab.values.size, 0);
+});
+
+test("going from a book past its search shows the plain list", () => {
+  const tab = new Tab();
+  tab.visit("/authors");
+  tab.visit("/");
+  tab.search("wave");
+  tab.openBook();
+  tab.go(-3);
+  assert.equal(tab.words, null);
+  assert.equal(tab.values.size, 0);
+});
+
+test("a late answer does not cover the author opened on the same page", () => {
+  const tab = new Tab(X);
+  tab.search("wave");
+  const late = tab.ask("stone");
+  tab.openAuthor(X);
+  tab.answer(late);
+  assert.equal(tab.words, null);
+  assert.deepEqual(tab.entry.state, {});
+  tab.go(-1);
+  assert.equal(tab.words, "wave");
+});
+
+test("going back within one page changes the results", () => {
+  const tab = new Tab(X);
+  tab.search("wave");
+  tab.openAuthor(X);
+  tab.search("stone");
+  tab.openBook();
+  tab.escape();
+  assert.equal(tab.words, "stone");
+  tab.go(-2);
+  assert.equal(tab.words, "stone");
+  tab.go(-1);
+  assert.equal(tab.words, "wave");
+});
+
+test("a book opened while the next answer is awaited belongs to the results shown", () => {
+  for (const leave of [
+    (tab: Tab) => tab.escape(),
+    (tab: Tab) => tab.go(-1),
+  ]) {
+    const tab = new Tab();
+    tab.search("stone");
+    const late = tab.ask("wavelet");
+    tab.openBook();
+    tab.answer(late);
+    leave(tab);
+    assert.equal(tab.words, "stone");
+  }
+});
+
+test("words that led nowhere are not kept", () => {
+  const tab = new Tab();
+  for (const words of ["w", "wa", "wave"]) {
+    tab.search(words);
+  }
+  assert.equal(tab.stored.match(/"query"/g)?.length, 1);
+  tab.trail.end();
+  assert.equal(tab.values.size, 0);
+  assert.deepEqual(tab.entry.state, {});
+});
+
+test("the history holds only the ID", () => {
+  const tab = new Tab();
+  tab.search("wave");
+  tab.openBook();
+  tab.escape();
+  const [list, book] = tab.entries;
+  assert.equal(/^{"search":"[0-9a-f]{16}"}$/.test(JSON.stringify(list?.state)), true);
+  assert.equal(JSON.stringify([list, book]).includes("wave"), false);
+});

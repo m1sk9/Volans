@@ -7,6 +7,7 @@ import { ProgressSaver } from "./progress.ts";
 import { SearchMemory } from "./remember.ts";
 import { indexOfPage, neighbours, pageToSave, spreads } from "./spread.ts";
 import { actionForSwipe } from "./swipe.ts";
+import { goesBackTo } from "./trail.ts";
 
 interface Work {
   kind: "images" | "pdf";
@@ -51,15 +52,22 @@ const listLink = element("list", HTMLAnchorElement);
 const api = `/api/works/${room.dataset["work"]}`;
 
 const memory = new SearchMemory(() => sessionStorage);
-const search =
-  new URLSearchParams(location.search).get("from") === "search" ? memory.load() : null;
+const search = memory.load(new URLSearchParams(location.search).get("search"));
 if (search) {
   listLink.href = search.path;
+  // Going back can lead through a sign-in, which loses what the results had in
+  // the history. Not `pagehide`, which does not tell this from opening another
+  // address, where the search must not come back.
+  window.navigation?.addEventListener("navigate", (event) => {
+    if (goesBackTo(search.path, event)) {
+      memory.returnTo(search.id);
+    }
+  });
 }
 
 function toList(): void {
   if (search) {
-    memory.save({ ...search, returning: true });
+    memory.returnTo(search.id);
   }
   location.assign(listLink.href);
 }

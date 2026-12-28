@@ -245,8 +245,6 @@ type Marked = Vec<(String, bool)>;
 enum Origin {
     Books,
     Author(String),
-    /// Which search it was is known only to the browser.
-    Search,
 }
 
 struct Card {
@@ -302,7 +300,6 @@ impl Card {
         match &self.from {
             Origin::Books => String::new(),
             Origin::Author(id) => format!("?author={id}"),
-            Origin::Search => "?from=search".to_owned(),
         }
     }
 
@@ -484,7 +481,7 @@ async fn search(
         .collect();
     let card = |id: &String| {
         let entry = entries.get(id.as_str())?;
-        Some(Card::new(&library, entry, Origin::Search, &terms))
+        Some(Card::new(&library, entry, Origin::Books, &terms))
     };
     render(&SearchTemplate {
         query: q.trim().chars().take(search::MAX_QUERY).collect(),
