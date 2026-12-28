@@ -1,4 +1,4 @@
-import { letGo } from "./comeback.ts";
+import { rise } from "./comeback.ts";
 
 /** Longer than between the two presses of a double click. */
 const LINGER = 500;
@@ -53,8 +53,7 @@ button?.addEventListener("click", () => {
   // Not `scroll-behavior` in the style sheet, which would also animate the way
   // back to the place in a list.
   const isCalm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  letGo();
-  scrollTo({ top: 0, behavior: isCalm ? "instant" : "smooth" });
+  rise(isCalm ? "instant" : "smooth");
 });
 document.addEventListener("scroll", update, { passive: true });
 window.addEventListener("resize", update);

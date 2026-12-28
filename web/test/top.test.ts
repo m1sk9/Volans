@@ -226,3 +226,25 @@ test("a list brought back to a place is no longer held there after a press", asy
   page.growBy(50);
   assert.equal(scrollY, CARD - 50);
 });
+
+test("on the way up the place of the list is its top", async () => {
+  const page = await visit({ scroll: 5000 });
+  page.press();
+  page.scrollTo(CARD);
+  const { scroll, card } = placeOfList(page.list);
+  assert.deepEqual({ scroll, card }, { scroll: 0, card: "" });
+});
+
+test("the place of the list is where somebody stopped the way up", async () => {
+  const stopped = await visit({ scroll: 5000 });
+  stopped.press();
+  stopped.scrollTo(CARD);
+  stopped.stopScrolling();
+  assert.equal(placeOfList(stopped.list).scroll, CARD);
+
+  const turned = await visit({ scroll: 5000 });
+  turned.press();
+  turned.scrollTo(CARD - 100);
+  turned.scrollTo(CARD);
+  assert.equal(placeOfList(turned.list).scroll, CARD);
+});

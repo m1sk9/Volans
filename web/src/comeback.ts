@@ -5,6 +5,7 @@ const MOVED = 2;
 
 let held = new AbortController();
 let own = 0;
+let isRising = false;
 
 function currentView(): View {
   return {
@@ -58,6 +59,9 @@ export function placeOf(list: HTMLElement, link: HTMLAnchorElement): Place | nul
 
 /** Where the list is when nothing is opened from it. */
 export function placeOfList(list: HTMLElement): Place {
+  if (isRising) {
+    return { ...placeAt(list, null, ""), scroll: 0 };
+  }
   // Not a card under "Continue reading", where reading changes the order.
   const cards = scrollY > 0 ? [...list.querySelectorAll("section:not(.resume) li")] : [];
   const card = cards.find((card) => card.getBoundingClientRect().bottom > 0);
@@ -79,9 +83,33 @@ export function isOwnScroll(): boolean {
   return Math.abs(scrollY - own) <= MOVED;
 }
 
-/** Stops keeping the list where it was brought back to. */
-export function letGo(): void {
+function letGo(): void {
   held.abort();
+}
+
+/** Scrolls to the top, which counts as the place of the list from now on, unless somebody stops it. */
+export function rise(behavior: ScrollBehavior): void {
+  letGo();
+  held = new AbortController();
+  const { signal } = held;
+  isRising = true;
+  signal.addEventListener("abort", () => {
+    isRising = false;
+  });
+  let last = scrollY;
+  document.addEventListener(
+    "scroll",
+    () => {
+      // Not only `scrollend`, which older versions of Safari do not have.
+      if (scrollY > last) {
+        letGo();
+      }
+      last = scrollY;
+    },
+    { signal },
+  );
+  document.addEventListener("scrollend", letGo, { signal });
+  scrollTo({ top: 0, behavior });
 }
 
 /** Shows a list as it was left, and keeps it there until somebody scrolls. */
