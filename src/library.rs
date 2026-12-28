@@ -63,8 +63,12 @@ pub enum Thumbnail {
 }
 
 /// How much thumbnail work may run at once. An ordinary page takes one share
-/// and the largest accepted picture all of them, which bounds the memory.
+/// and a large picture all of them, which bounds the memory.
 pub const THUMBNAIL_SHARES: u32 = 4;
+
+/// Not `thumb::MAX_PIXELS` divided by the shares: a progressive JPEG can take
+/// 9 bytes per pixel while it is decoded, so four of 20 million would need 720 MB.
+const PIXELS_PER_SHARE: u64 = 7_000_000;
 
 const THUMBNAILS: &str = "thumbs";
 const UNFINISHED: &str = "tmp";
@@ -291,7 +295,7 @@ fn is_ours(name: &str) -> bool {
 }
 
 fn shares(pixels: u64, bytes: i64) -> u32 {
-    let by_pixels = pixels.div_ceil(thumb::MAX_PIXELS / u64::from(THUMBNAIL_SHARES));
+    let by_pixels = pixels.div_ceil(PIXELS_PER_SHARE);
     let by_bytes = bytes
         .unsigned_abs()
         .div_ceil(media::MAX_IMAGE_BYTES / u64::from(THUMBNAIL_SHARES));
@@ -370,8 +374,9 @@ mod tests {
     #[test]
     fn large_covers_take_more_of_the_shares() {
         assert_eq!(shares(1, 1), 1);
-        assert_eq!(shares(20_000_000, 1), 1);
-        assert_eq!(shares(20_000_001, 1), 2);
+        assert_eq!(shares(7_000_000, 1), 1);
+        assert_eq!(shares(7_000_001, 1), 2);
+        assert_eq!(shares(21_000_001, 1), THUMBNAIL_SHARES);
         assert_eq!(shares(thumb::MAX_PIXELS, 1), THUMBNAIL_SHARES);
         assert_eq!(shares(1, 100 * 1024 * 1024), THUMBNAIL_SHARES);
         assert_eq!(shares(u64::MAX, i64::MAX), THUMBNAIL_SHARES);
