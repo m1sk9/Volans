@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/m1sk9/Volans/compare/v0.2.0...v0.3.0) (2026-12-28)
+
+
+### Features
+
+* return from books and searches to where the list was ([#12](https://github.com/m1sk9/Volans/issues/12)) ([c8e8692](https://github.com/m1sk9/Volans/commit/c8e86922cfade799d6eadde9f3a61e03f3d569d2))
+
 ## [0.2.0](https://github.com/m1sk9/Volans/compare/v0.1.0...v0.2.0) (2026-12-28)
 
 
