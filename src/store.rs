@@ -119,6 +119,7 @@ pub struct Progress {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Details {
+    pub path: Vec<u8>,
     pub title: String,
     pub is_pdf: bool,
     pub page_count: Option<u32>,
@@ -326,7 +327,7 @@ impl Store {
             .connection
             .query_row(
                 &format!(
-                    "SELECT title, kind, {PAGE_COUNT},
+                    "SELECT title, kind, {PAGE_COUNT}, path,
                             (SELECT page FROM progress WHERE work_id = id),
                             spread, cover_alone
                      FROM works LEFT JOIN work_settings ON work_id = id
@@ -335,15 +336,16 @@ impl Store {
                 params![id],
                 |row| {
                     let page_count: Option<u32> = row.get(2)?;
-                    let page = row.get::<_, Option<u32>>(3)?.unwrap_or(1);
+                    let page = row.get::<_, Option<u32>>(4)?.unwrap_or(1);
                     Ok(Details {
+                        path: row.get(3)?,
                         title: row.get(0)?,
                         is_pdf: row.get::<_, String>(1)? == PDF,
                         page_count,
                         page: page.min(page_count.unwrap_or(page)),
                         settings: Settings {
-                            spread: row.get::<_, Option<bool>>(4)?.unwrap_or(true),
-                            cover_alone: row.get::<_, Option<bool>>(5)?.unwrap_or(true),
+                            spread: row.get::<_, Option<bool>>(5)?.unwrap_or(true),
+                            cover_alone: row.get::<_, Option<bool>>(6)?.unwrap_or(true),
                         },
                     })
                 },

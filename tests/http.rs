@@ -94,6 +94,39 @@ impl App {
         entry.unwrap().id
     }
 
+    fn add_book(&self, path: &str) {
+        let folder = self.root.path().join(path);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("1.png"), picture(30, 40)).unwrap();
+        self.rescan();
+    }
+
+    async fn html(&self, path: &str) -> String {
+        let response = self.get(path).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        text(response).await
+    }
+
+    /// The URLs and names on the page of all authors.
+    async fn authors(&self) -> Vec<(String, String)> {
+        let page = self.html("/authors").await;
+        let urls = between(&page, r#"<a class="open" href="/authors/"#, "\"");
+        let names = urls
+            .iter()
+            .map(|id| between(&page, &format!("{id}\">"), "<").remove(0));
+        assert_eq!(urls.len(), names.len());
+        urls.iter()
+            .map(|id| format!("/authors/{id}"))
+            .zip(names)
+            .collect()
+    }
+
+    async fn author(&self, name: &str) -> String {
+        let authors = self.authors().await;
+        let found = authors.into_iter().find(|(_, other)| other == name);
+        found.unwrap().0
+    }
+
     async fn range(&self, id: &str, range: &str) -> Response<Body> {
         let request = request(Method::GET, &format!("/api/works/{id}/file"))
             .header(header::RANGE, range)
@@ -130,6 +163,13 @@ fn request(method: Method, path: &str) -> axum::http::request::Builder {
         .method(method)
         .uri(path)
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
+}
+
+fn between(text: &str, start: &str, end: &str) -> Vec<String> {
+    text.split(start)
+        .skip(1)
+        .map(|rest| rest.split_once(end).unwrap().0.to_owned())
+        .collect()
 }
 
 fn percent_encoded(text: &str) -> String {
@@ -173,6 +213,9 @@ async fn every_response_carries_the_security_headers() {
     responses.push(app.range(&pdf, "bytes=9999999-").await);
     for path in [
         "/",
+        "/authors",
+        &app.author("&#60;s&#62;&#38;book").await,
+        "/authors/none",
         "/issues",
         "/healthz",
         "/favicon.ico",
@@ -228,6 +271,10 @@ async fn unknown_works_and_pages_are_not_found() {
     let id = app.id();
     for path in [
         "/works/none".to_owned(),
+        "/authors/none".to_owned(),
+        "/authors/..%2F..%2Fetc".to_owned(),
+        format!("/authors/{id}"),
+        format!("/authors/{}", percent_encoded(FOLDER)),
         "/api/works/none".to_owned(),
         "/api/works/none/pages/1".to_owned(),
         "/api/works/none/thumb".to_owned(),
@@ -430,11 +477,19 @@ async fn a_search_finds_works_and_pages_in_any_spelling() {
 
     let found = app.search("がらす　a").await;
     assert!(found.contains("<mark>ガラス</mark>の海"));
-    assert!(found.contains("(1)") && !found.contains("Files matching"));
+    assert!(
+        found.contains("?from=search\"")
+            && found.contains("(1)")
+            && !found.contains("Files matching")
+    );
 
     let found = app.search("wave 海").await;
     assert!(found.contains("#page=2\"") && found.contains("<mark>ＷＡＶＥ</mark>.png"));
     assert!(!found.contains("Books and folders matching"));
+    assert!(found.contains("?from=search#page=2\""));
+    let link = &between(&found, "<a class=\"open\" href=\"", "#")[0];
+    let reader = app.html(link).await;
+    assert!(reader.contains("id=\"list\" href=\"/\""));
 
     assert!(app.search("硝").await.contains(&pdf));
     assert!(app.search("ない").await.contains("No results for"));
@@ -647,7 +702,8 @@ async fn a_renamed_work_resumes_under_the_same_url() {
 async fn names_are_escaped_and_stay_out_of_the_document_title() {
     let app = App::new();
     let reader = format!("/works/{}", app.id());
-    for path in ["/", reader.as_str()] {
+    let author = app.author("&#60;s&#62;&#38;book").await;
+    for path in ["/", reader.as_str(), "/authors", author.as_str()] {
         let html = text(app.get(path).await).await;
         assert!(html.contains("<title>Volans</title>"));
         assert!(!html.contains("<s>"));
@@ -715,6 +771,7 @@ async fn using_the_app_never_changes_the_library() {
     let before = snapshot();
 
     app.get("/").await;
+    app.get(&app.author("&#60;s&#62;&#38;book").await).await;
     app.get(&format!("/api/works/{id}/pages/1")).await;
     assert_eq!(app.thumbnail().await.status(), StatusCode::OK);
     app.post(&format!("/api/works/{id}/progress"), json!({"page": 2}))
@@ -722,4 +779,283 @@ async fn using_the_app_never_changes_the_library() {
     app.post("/api/rescan", json!({})).await;
 
     assert_eq!(snapshot(), before);
+}
+
+#[tokio::test]
+async fn authors_are_the_topmost_folders_in_natural_order() {
+    let app = App::new();
+    app.add_pdf("0 loose.pdf", &pdf_body());
+    for path in [
+        "架空 10/星の本",
+        "架空 2/海の本",
+        "架空 2/シリーズ/森の本",
+        "か\u{3099}くう/山の本",
+    ] {
+        app.add_book(path);
+    }
+
+    let names: Vec<_> = app
+        .authors()
+        .await
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "&#60;s&#62;&#38;book",
+            "がくう",
+            "架空 2",
+            "架空 10",
+            "No author"
+        ]
+    );
+    let list = app.html("/authors").await;
+    assert!(list.contains("<span>2 books</span>") && list.contains("<span>1 book</span>"));
+
+    let author = app.html(&app.author("架空 2").await).await;
+    assert!(author.contains("海の本") && author.contains("森の本"));
+    assert!(author.contains("架空 2 / シリーズ"));
+    assert_eq!(between(&author, "<li class=\"work", ">").len(), 2);
+
+    let loose = app.html(&app.author("No author").await).await;
+    assert!(loose.contains("0 loose"));
+    assert_eq!(between(&loose, "<li class=\"work", ">").len(), 1);
+}
+
+#[tokio::test]
+async fn a_folder_of_an_author_that_is_also_a_book_belongs_to_that_author() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.add_book("架空");
+
+    let author = app.html(&app.author("架空").await).await;
+    assert_eq!(between(&author, "<li class=\"work", ">").len(), 2);
+}
+
+#[tokio::test]
+async fn an_author_shows_the_first_cover_there_is() {
+    let app = App::new();
+    let without = app.html("/authors").await;
+    assert!(without.contains("<i>No cover</i>") && !without.contains("<img"));
+
+    fs::create_dir_all(app.root.path().join("架空")).unwrap();
+    app.add_pdf("架空/1.pdf", &pdf_body());
+    app.add_book("架空/10");
+    app.add_book("架空/2");
+    let entries = app.library.store().entries().unwrap();
+    let second = entries.iter().find(|entry| entry.title == "2").unwrap();
+    let list = app.html("/authors").await;
+    assert_eq!(
+        between(&list, "<img class=\"art\" src=\"", "\""),
+        [format!("/api/works/{}/thumb", second.id)]
+    );
+}
+
+#[tokio::test]
+async fn a_library_without_books_has_no_authors() {
+    let app = App::new();
+    fs::remove_dir_all(app.root.path().join(FOLDER)).unwrap();
+    app.rescan();
+    assert!(app.authors().await.is_empty());
+    assert!(app.html("/authors").await.contains("No books yet."));
+}
+
+// Other systems refuse to create such a folder.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_author_whose_name_is_not_utf_8_can_be_opened() {
+    use std::os::unix::ffi::OsStrExt;
+    let app = App::new();
+    for name in [b"x\xff", b"x\xfe"] {
+        let author = app.root.path().join(std::ffi::OsStr::from_bytes(name));
+        fs::create_dir_all(author.join("book")).unwrap();
+        fs::write(author.join("book/1.png"), png(1)).unwrap();
+    }
+    app.rescan();
+
+    let authors = app.authors().await;
+    let mut found = authors.iter().filter(|(_, name)| name == "x\u{fffd}");
+    let (first, second) = (found.next().unwrap(), found.next().unwrap());
+    assert_ne!(first.0, second.0);
+    for (url, _) in [first, second] {
+        let author = app.html(url).await;
+        assert_eq!(between(&author, "<li class=\"work", ">").len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn the_url_of_an_author_outlives_a_restart_but_not_a_rename() {
+    let app = App::new();
+    app.add_book("架空 1/海の本");
+    let old = app.author("架空 1").await;
+    let id = old.strip_prefix("/authors/").unwrap();
+    assert_eq!(id.len(), 32);
+    assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+    let root = fs::canonicalize(app.root.path()).unwrap();
+    let again = Library::open(root, app.data.path()).unwrap();
+    assert!(
+        again
+            .authors()
+            .unwrap()
+            .iter()
+            .any(|author| author.id == id)
+    );
+
+    fs::rename(
+        app.root.path().join("架空 1"),
+        app.root.path().join("架空 2"),
+    )
+    .unwrap();
+    app.rescan();
+    assert_eq!(app.get(&old).await.status(), StatusCode::NOT_FOUND);
+    let new = app.author("架空 2").await;
+    assert_ne!(new, old);
+    assert!(app.html(&new).await.contains("海の本"));
+    assert!(!app.html("/authors").await.contains("架空 1"));
+}
+
+#[tokio::test]
+async fn the_reader_returns_to_the_author_it_was_opened_from() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    let other = app.author("&#60;s&#62;&#38;book").await;
+    let links = between(
+        &app.html(&author).await,
+        "<a class=\"open\" href=\"/works/",
+        "\"",
+    );
+    let link = format!("/works/{}", links[0]);
+    let list = async |path: &str| between(&app.html(path).await, "id=\"list\" href=\"", "\"");
+
+    assert_eq!(list(&link).await, [author]);
+    let (plain, _) = link.split_once('?').unwrap();
+    assert!(app.html("/").await.contains(&format!("href=\"{plain}\"")));
+    let other = other.replace("/authors/", "");
+    for from in [
+        "",
+        "?author=",
+        "?author=//evil.example",
+        &format!("?author={other}"),
+    ] {
+        assert_eq!(list(&format!("{plain}{from}")).await, ["/"], "{from}");
+    }
+}
+
+#[tokio::test]
+async fn a_rescan_returns_to_the_list_it_was_asked_from() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    let id = author.replace("/authors/", "");
+    let rescan = async |query: &str| {
+        let path = format!("/api/rescan{query}");
+        let response = app.post(&path, json!({})).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        response.headers()["location"].to_str().unwrap().to_owned()
+    };
+    for (page, query, back) in [
+        ("/", String::new(), "/"),
+        ("/authors", "?author=".to_owned(), "/authors"),
+        (&author, format!("?author={id}"), &author),
+    ] {
+        let action = format!("action=\"/api/rescan{query}\"");
+        assert!(app.html(page).await.contains(&action), "{page}");
+        assert_eq!(rescan(&query).await, back);
+    }
+    assert_eq!(rescan("?author=//evil.example").await, "/authors");
+}
+
+#[tokio::test]
+async fn only_the_list_of_books_offers_to_continue_reading() {
+    let app = App::new();
+    let path = format!("/api/works/{}/progress", app.id());
+    app.post(&path, json!({"page": 2})).await;
+    let author = app.author("&#60;s&#62;&#38;book").await;
+    assert!(app.html("/").await.contains("Continue reading"));
+    for path in ["/authors", &author] {
+        assert!(!app.html(path).await.contains("Continue reading"));
+    }
+    assert!(app.html(&author).await.contains("2 / 3"));
+}
+
+/// The links to authors on a page, and what follows them in the same place.
+fn author_links(page: &str) -> Vec<(String, String)> {
+    page.split("<span class=\"folder\">")
+        .skip(1)
+        .filter(|folder| folder.starts_with("<a "))
+        .map(|folder| {
+            let (link, rest) = folder.split_once("</a>").unwrap();
+            let url = between(link, "<a class=\"by\" href=\"", "\"").remove(0);
+            let (_, name) = link.split_once("Author: </span>").unwrap();
+            let rest = rest.split("</span>").next().unwrap();
+            (url, format!("{name}|{rest}"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_card_links_to_the_author_apart_from_the_book() {
+    let app = App::new();
+    app.add_book("架空/シリーズ/海の本");
+    app.add_book("架空/山の本");
+    app.add_pdf("loose.pdf", &pdf_body());
+    let author = app.author("架空").await;
+    let own = app.author("&#60;s&#62;&#38;book").await;
+
+    let books = app.html("/").await;
+    assert_eq!(
+        author_links(&books),
+        [
+            // The folder of the author is itself the book.
+            (own, "&#60;s&#62;&#38;book|".to_owned()),
+            (author.clone(), "架空|".to_owned()),
+            (author.clone(), "架空| / シリーズ".to_owned()),
+        ]
+    );
+    let page = app.html(&author).await;
+    assert!(author_links(&page).is_empty() && page.contains("架空 / シリーズ"));
+    for page in [&books, &page, &app.html("/authors").await] {
+        for link in between(page, "<a ", "</a>") {
+            assert!(!link.contains("<a "));
+        }
+    }
+}
+
+#[tokio::test]
+async fn books_to_continue_and_search_results_link_to_the_author() {
+    let app = App::new();
+    app.add_book("架空/シリーズ/海の本");
+    let author = app.author("架空").await;
+    let entries = app.library.store().entries().unwrap();
+    let book = entries
+        .iter()
+        .find(|entry| entry.title == "海の本")
+        .unwrap();
+    fs::write(
+        app.root.path().join("架空/シリーズ/海の本/wave.png"),
+        png(2),
+    )
+    .unwrap();
+    app.rescan();
+    app.post(
+        &format!("/api/works/{}/progress", book.id),
+        json!({"page": 1}),
+    )
+    .await;
+
+    let books = app.html("/").await;
+    let (resume, _) = books.split_once("All books").unwrap();
+    assert_eq!(author_links(resume).len(), 1);
+
+    let marked = "<mark>架空</mark>| / <mark>シリーズ</mark>".to_owned();
+    let works = app.search("架空 シリーズ").await;
+    assert_eq!(author_links(&works), [(author.clone(), marked)]);
+    let files = app.search("wave").await;
+    assert_eq!(
+        author_links(&files),
+        [(author, "架空| / シリーズ".to_owned())]
+    );
 }
