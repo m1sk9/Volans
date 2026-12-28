@@ -79,9 +79,14 @@ export function isOwnScroll(): boolean {
   return Math.abs(scrollY - own) <= MOVED;
 }
 
+/** Stops keeping the list where it was brought back to. */
+export function letGo(): void {
+  held.abort();
+}
+
 /** Shows a list as it was left, and keeps it there until somebody scrolls. */
 export function comeBack(list: HTMLElement, place: Place): void {
-  held.abort();
+  letGo();
   const shelf = shelfOf(list);
   if (shelf) {
     shelf.scrollLeft = place.shelf;

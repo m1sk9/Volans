@@ -534,6 +534,25 @@ async fn the_switch_for_thumbnails_runs_before_the_first_picture() {
 }
 
 #[tokio::test]
+async fn every_list_has_a_way_back_to_the_top_that_starts_hidden() {
+    let app = App::new();
+    let author = app.author("&#60;s&#62;&#38;book").await;
+    for path in ["/", "/authors", &author] {
+        let list = text(app.get(path).await).await;
+        assert!(list.contains(r#"<script type="module" src="/static/top.js"></script>"#));
+        let buttons = between(&list, "<button", ">");
+        let button = buttons.iter().find(|button| button.contains("to-top"));
+        let button = button.unwrap();
+        assert!(button.contains(r#"aria-label="Back to top""#));
+        assert!(button.ends_with(" hidden"));
+    }
+    assert_eq!(app.get("/static/top.js").await.status(), StatusCode::OK);
+
+    let reader = text(app.get(&format!("/works/{}", app.id())).await).await;
+    assert!(!reader.contains("to-top"));
+}
+
+#[tokio::test]
 async fn a_thumbnail_is_made_once_and_kept_outside_the_library() {
     let app = App::new();
     app.replace_cover(&picture(1000, 2000));

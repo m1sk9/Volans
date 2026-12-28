@@ -32,6 +32,8 @@ button { cursor: pointer; touch-action: manipulation; }
 /* List */
 .wall { max-width: 1600px; margin: 0 auto; padding: 0 clamp(20px, 5vw, 80px) 96px; }
 .top { display: flex; align-items: center; gap: 24px; padding: 28px 0 0; }
+/* Only a place for the focus to go on from; no key does anything here. */
+.top:focus { outline: 0; }
 .top > :nth-child(2) { margin-left: auto; }
 .search { flex: 0 1 320px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--soft); color: var(--soft); }
 .search:focus-within { border-color: var(--ink); color: var(--ink); }
@@ -108,6 +110,9 @@ th { border: 0; color: var(--soft); font-weight: 400; }
 .files .paper i { font-size: 0; }
 .files .name { margin: 0; }
 .files .item:has(.open:hover) .name { text-decoration: underline; }
+
+.to-top { position: fixed; right: max(20px, env(safe-area-inset-right)); bottom: max(20px, env(safe-area-inset-bottom)); z-index: 2; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; padding: 0; background: light-dark(#fff, #2a2c30); color: var(--soft); box-shadow: 0 2px 10px rgb(0 0 0 / .28); }
+.to-top:hover { color: var(--ink); }
 
 /* Reader */
 .room { position: relative; height: 100dvh; overflow: hidden; background: light-dark(#dededc, #111214); }

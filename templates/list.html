@@ -7,11 +7,12 @@
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/list.js"></script>
   <script type="module" src="/static/search.js"></script>
+  <script type="module" src="/static/top.js"></script>
 </head>
 <body>
 {% include "icons.html" %}
 <div class="wall">
-  <header class="top">
+  <header class="top" id="header" tabindex="-1">
     <a class="logo" href="/">Volans</a>
     <form class="search" id="search" role="search" method="post" action="/search">
       <label class="vh" for="q">Search</label>
@@ -40,6 +41,7 @@
     {% block content %}{% endblock %}
     </div>
   </main>
+  <button type="button" class="to-top" id="to-top" aria-label="Back to top" title="Back to top" hidden><svg class="icon" aria-hidden="true"><use href="#i-top"/></svg></button>
 </div>
 </body>
 </html>

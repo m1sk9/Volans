@@ -67,6 +67,10 @@ The list button, `Esc` and going back return from a book to the list as it was l
 - Shows the top of a list opened with **Books**, **Authors**, the logo or its address, or from a book opened by its address
 - Keeps the last 50 places in the browser tab only, with random IDs and no names
 
+### Back to Top
+
+After about one screen of scrolling, a button at the bottom right of the books, the authors and the results of a search returns to the top of the page. It scrolls there at once if your device is set to reduce motion.
+
 ### Search
 
 Searches the names of books, folders and files. Words separated by spaces must all match.
