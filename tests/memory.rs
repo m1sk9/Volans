@@ -13,7 +13,11 @@ use tempfile::TempDir;
 
 const WORKS: usize = 60;
 const LIMIT_MIB: u64 = 80;
+/// Four covers at a time need about 190, and all of them at once over 1000.
+const PEAK_LIMIT_MIB: u64 = 400;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Longer, because the last cover waits for all the others.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(120);
 
 struct Server {
     process: Child,
@@ -39,16 +43,24 @@ impl Server {
             .arg("--data")
             .arg(data)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // Left to show why the start failed.
+            .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
-        let server = Self { process, port };
-        wait_until(|| TcpStream::connect(("127.0.0.1", port)).is_ok());
+        let mut server = Self { process, port };
+        let mut exited = None;
+        let answers = wait_until(|| {
+            exited = server.process.try_wait().unwrap();
+            exited.is_some() || TcpStream::connect(("127.0.0.1", port)).is_ok()
+        });
+        assert_eq!(exited, None, "the server stopped, see its message above");
+        assert!(answers, "the server does not listen after {PATIENCE:?}");
         server
     }
 
     fn get(&self, path: &str) -> Vec<u8> {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.set_read_timeout(Some(ANSWER_PATIENCE)).unwrap();
         write!(
             stream,
             "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
@@ -56,8 +68,11 @@ impl Server {
         )
         .unwrap();
         let mut response = Vec::new();
-        stream.read_to_end(&mut response).unwrap();
-        assert!(response.starts_with(b"HTTP/1.1 200"));
+        stream
+            .read_to_end(&mut response)
+            .unwrap_or_else(|error| panic!("no whole answer from {path}: {error}"));
+        let status = response.split(|&byte| byte == b'\r').next().unwrap();
+        assert_eq!(status, b"HTTP/1.1 200 OK", "{path}");
         response
     }
 
@@ -69,15 +84,15 @@ impl Server {
             .collect()
     }
 
-    fn resident_mib(&self) -> u64 {
+    fn memory_mib(&self, field: &str) -> u64 {
         let status = fs::read_to_string(format!("/proc/{}/status", self.process.id())).unwrap();
-        let line = status.lines().find(|line| line.starts_with("RssAnon:"));
+        let line = status.lines().find(|line| line.starts_with(field));
         let kib = line.unwrap().split_whitespace().nth(1).unwrap();
         kib.parse::<u64>().unwrap() / 1024
     }
 }
 
-fn wait_until(done: impl Fn() -> bool) -> bool {
+fn wait_until(mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < PATIENCE {
         if done() {
@@ -106,7 +121,7 @@ fn make_library(root: &Path) {
 }
 
 #[test]
-fn memory_is_given_back_after_making_many_covers_at_once() {
+fn memory_stays_bounded_and_is_given_back_when_making_many_covers_at_once() {
     let (library, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     make_library(library.path());
     let server = Server::start(library.path(), data.path());
@@ -121,6 +136,9 @@ fn memory_is_given_back_after_making_many_covers_at_once() {
         }
     });
 
-    let given_back = wait_until(|| server.resident_mib() < LIMIT_MIB);
-    assert!(given_back, "still {} MiB", server.resident_mib());
+    let peak = server.memory_mib("VmHWM:");
+    assert!(peak < PEAK_LIMIT_MIB, "{peak} MiB at the peak");
+    let given_back = wait_until(|| server.memory_mib("RssAnon:") < LIMIT_MIB);
+    let left = server.memory_mib("RssAnon:");
+    assert!(given_back, "still {left} MiB");
 }
