@@ -60,7 +60,6 @@ impl Settings {
     }
 }
 
-/// Where the public keys come from.
 #[derive(Debug, Clone)]
 pub struct Source {
     pub url: String,
@@ -154,7 +153,6 @@ fn parse_keys(body: &[u8]) -> HashMap<String, DecodingKey> {
         .collect()
 }
 
-/// Checks the tokens that Cloudflare Access adds to the requests it lets pass.
 pub struct Access {
     source: Source,
     validation: Validation,
