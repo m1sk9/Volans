@@ -177,16 +177,24 @@ Open <http://127.0.0.1:4870>.
 
 ### Running from Source
 
-You need stable Rust 1.89 or later and a C compiler, which builds the bundled SQLite and cryptography libraries.
+You need stable Rust 1.89 or later, a C compiler, which builds the bundled SQLite and cryptography libraries, and the TypeScript 7 executable pinned in `mise.toml`. Node.js and npm are not needed.
 
 ```shell
 git clone https://github.com/m1sk9/Volans.git
 cd Volans
-cargo run --example make-sample -- local/library
-cargo run -- --library local/library --data local/data --no-auth
+mise trust
+mise install
+mise exec -- cargo run --example make-sample -- local/library
+mise exec -- cargo run -- --library local/library --data local/data --no-auth
 ```
 
 Open <http://127.0.0.1:4870>, and press Ctrl+C to stop. `make-sample` creates sample images and a PDF that show only page numbers. To read your own books, skip it and pass your folder to `--library`.
+
+[mise](https://mise.jdx.dev) installs TypeScript here. Without mise, install the same version on macOS or Linux with the script below, add `<new folder>/lib` to your `PATH`, and run the `cargo` commands without `mise exec --`.
+
+```shell
+scripts/install-typescript.sh <new folder>
+```
 
 ## Configuration
 
@@ -222,17 +230,9 @@ Volans needs either both variables or `--no-auth`. It refuses to start with neit
 
 ### Changing the Pages
 
-`web/dist` is compiled from the TypeScript in `web/src`, and both are committed. After changing `web/src`, compile it again and commit both.
+`cargo build` compiles the TypeScript in `web/src` with `tsc` and embeds the result, which is not committed. It compiles again only when `web/src`, `web/tsconfig.json` or `mise.toml` changes, and an error in the TypeScript fails the build.
 
-This needs only the TypeScript 7 executable. Its version and checksums are pinned in `mise.toml`, and [mise](https://mise.jdx.dev) can install it.
-
-```shell
-mise trust
-mise install
-mise exec -- tsc -p web/tsconfig.json
-```
-
-Without mise, download the archive for your platform from the URL in `mise.toml`, verify its checksum, extract it, and add `package/lib` to your `PATH` to use `tsc` directly.
+The version and checksums of TypeScript are pinned only in `mise.toml`. The build never downloads it, and stops if `tsc` is missing or is another version.
 
 The version of pdf.js and how to update it are described in [`web/vendor/README.md`](./web/vendor/README.md).
 
@@ -240,13 +240,13 @@ The version of pdf.js and how to update it are described in [`web/vendor/README.
 
 ```shell
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+mise exec -- cargo clippy --all-targets -- -D warnings
+mise exec -- cargo test
 mise exec -- tsc -p web/tsconfig.test.json
 mise exec -- node --test "web/test/*.test.ts"
 ```
 
-The last command needs Node.js 24 or later, and no packages. It fails if `web/dist` does not match `web/src`.
+The last command needs Node.js 24 or later, and no packages.
 
 ### Releasing
 

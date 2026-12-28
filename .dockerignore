@@ -4,12 +4,15 @@
 !Cargo.toml
 !Cargo.lock
 !build.rs
+!mise.toml
 !LICENSE*
 !NOTICE*
+!scripts/
 !src/
 !templates/
-!web/dist/
+!web/src/
 !web/static/
+!web/tsconfig.json
 !web/vendor/
 
 **/.DS_Store
