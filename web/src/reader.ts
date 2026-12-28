@@ -4,6 +4,7 @@ import { type Action, actionForKey, actionForSide, targetPage } from "./nav.ts";
 import { PageCache } from "./pages.ts";
 import { PdfError, pdfSource } from "./pdf.ts";
 import { ProgressSaver } from "./progress.ts";
+import { SearchMemory } from "./remember.ts";
 import { indexOfPage, neighbours, pageToSave, spreads } from "./spread.ts";
 import { actionForSwipe } from "./swipe.ts";
 
@@ -49,6 +50,20 @@ const listLink = element("list", HTMLAnchorElement);
 
 const api = `/api/works/${room.dataset["work"]}`;
 
+const memory = new SearchMemory(() => sessionStorage);
+const search =
+  new URLSearchParams(location.search).get("from") === "search" ? memory.load() : null;
+if (search) {
+  listLink.href = search.path;
+}
+
+function toList(): void {
+  if (search) {
+    memory.save({ ...search, returning: true });
+  }
+  location.assign(listLink.href);
+}
+
 async function save(change: Change): Promise<void> {
   try {
     await request(`${api}/progress`, {
@@ -77,11 +92,20 @@ function name(button: HTMLButtonElement, label: string, key: string): void {
   button.setAttribute("aria-label", label);
 }
 
+function onListLink(leave: () => void): void {
+  listLink.addEventListener("click", (event) => {
+    if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
+      event.preventDefault();
+      leave();
+    }
+  });
+}
+
 /** The page asked for by a search result, which must not stay in the history. */
 function takeRequestedPage(): number | null {
   const requested = /^#page=(\d+)$/.exec(location.hash)?.[1];
   if (location.hash) {
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", location.pathname + location.search);
   }
   return requested ? Number(requested) : null;
 }
@@ -248,7 +272,7 @@ function start(work: Work, source: Source, requested: number | null): void {
 
   async function leave(): Promise<void> {
     await progress.flush();
-    location.assign(listLink.href);
+    toList();
   }
 
   function run(action: Action): void {
@@ -346,12 +370,7 @@ function start(work: Work, source: Source, requested: number | null): void {
   setZoom("whole");
   zoomButton.hidden = false;
   arrange();
-  listLink.addEventListener("click", (event) => {
-    if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
-      event.preventDefault();
-      void leave();
-    }
-  });
+  onListLink(() => void leave());
   void show().then(() => new ResizeObserver(resize).observe(sheet));
 }
 
@@ -476,7 +495,8 @@ try {
       : "Failed to open the book. Return to the list and rescan.";
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !document.fullscreenElement) {
-      location.assign(listLink.href);
+      toList();
     }
   });
+  onListLink(toList);
 }
