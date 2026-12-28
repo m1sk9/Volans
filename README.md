@@ -69,7 +69,7 @@ The list button, `Esc` and going back return from a book to the list as it was l
 
 ### Back to Top
 
-After about one screen of scrolling, a button at the bottom right of the books, the authors and the results of a search returns to the top of the page. It scrolls there at once if your device is set to reduce motion.
+After about one screen of scrolling, a button at the bottom right of the books, the authors, the books of an author and the results of a search returns to the top of the page. It scrolls there at once if your device is set to reduce motion.
 
 ### Search
 
