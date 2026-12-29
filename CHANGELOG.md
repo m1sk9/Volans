@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/m1sk9/Volans/compare/v0.3.0...v0.4.0) (2026-12-29)
+
+
+### Features
+
+* **web:** add a button that returns to the top of long lists ([#14](https://github.com/m1sk9/Volans/issues/14)) ([497b52c](https://github.com/m1sk9/Volans/commit/497b52ce0f77cdfded7026b1e2be5b980a93c565))
+
 ## [0.3.0](https://github.com/m1sk9/Volans/compare/v0.2.0...v0.3.0) (2026-12-28)
 
 
