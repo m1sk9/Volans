@@ -22,6 +22,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `web/src/place.ts`: the places of lists and results to return to, shared by the list and the reader, and where a card goes then. Does not touch the DOM
 - `web/src/before.ts`: decides where the list was before a search. Does not touch the DOM
 - `web/src/comeback.ts`: reads the place of the opened card from the list, and brings the list back to it
+- `web/src/top.ts`: the button that leads back to the top of a long list
 - `web/src/reader.ts`: the reader. Keep the differences between images and PDFs inside `images.ts` and `pdf.ts`
 - `nav.ts`, `pages.ts`, `progress.ts`, `spread.ts`, `swipe.ts`, `layout.ts`, `renewal.ts`: the parts of the reader that do not touch the DOM
 - `web/vendor/`: pdf.js. Never edit it by hand; replace it by following the `README.md` in it

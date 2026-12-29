@@ -39,6 +39,7 @@ const OWN: &[(&str, &str, &[u8])] = &[
     script!("search"),
     script!("spread"),
     script!("swipe"),
+    script!("top"),
     script!("trail"),
 ];
 
