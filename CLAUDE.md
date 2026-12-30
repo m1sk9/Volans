@@ -25,7 +25,8 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `web/src/top.ts`: the button that leads back to the top of a long list
 - `web/src/covers.ts`: finds the PDFs on the screen without a cover, has them drawn one at a time, and sends the covers to the server
 - `web/src/drawer.ts`: draws the first page of a PDF, with the way to pdf.js in `pdf.ts`. `covers.ts` loads it only when a cover is missing
-- `web/src/undrawn.ts`: decides which PDFs to draw, and remembers those that failed. Does not touch the DOM
+- `web/src/whole.ts`: opens the PDFs for `drawer.ts`, and tells whether pdf.js could draw all of a page. Does not touch the DOM. Its tests run pdf.js itself
+- `web/src/undrawn.ts`: decides which PDFs to draw, and remembers those that failed in this tab. Does not touch the DOM
 - `web/src/ranges.ts`: reads the parts of a file for `drawer.ts`, up to a limit. Does not touch the DOM
 - `web/src/reader.ts`: the reader. Keep the differences between images and PDFs inside `images.ts` and `pdf.ts`
 - `nav.ts`, `pages.ts`, `progress.ts`, `spread.ts`, `swipe.ts`, `layout.ts`, `renewal.ts`: the parts of the reader that do not touch the DOM
@@ -44,7 +45,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - With Access configured, only `/healthz` may skip verification. Never log JWTs or email addresses.
 - Never write to SQLite when nothing has changed.
 - Never store a cover sent by a browser as it is. Check its size before decoding, encode it again, and accept it only for the version of the PDF it was drawn from.
-- Never record a failure of the network or the sign-in as a PDF that cannot be drawn.
+- Never record a failure of the network, the sign-in or one browser as a PDF that cannot be drawn.
 - Never put real titles or images in code, tests or commits. Tests create their own data.
 - Get approval before adding a direct dependency.
 

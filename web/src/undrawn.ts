@@ -59,24 +59,23 @@ export class VersionList {
 
 /** Decides which PDFs are worth drawing. */
 export class Undrawn {
-  /** Could not be drawn by this browser. */
+  /** Could not be drawn, or took the page down with them. */
   readonly #failed: VersionList;
-  /** The page went away while drawing these, perhaps because the memory ran out. */
-  readonly #fatal: VersionList;
   readonly #drawing: VersionList;
   /** Not again on this page. */
   readonly #done = new Set<Version>();
   readonly #away = new Set<Version>();
   #inRow = 0;
 
-  constructor(lasting: () => Storage, tab: () => Storage) {
-    this.#failed = new VersionList("volans.undrawable", lasting);
-    // Only in the tab: closing the browser looks the same, and says nothing
-    // about the PDF.
-    this.#fatal = new VersionList("volans.fatal", tab);
+  /**
+   * `tab` lasts no longer than the tab: a lack of memory, a slow moment or a closed
+   * browser cannot be told from a PDF that this browser can never draw.
+   */
+  constructor(tab: () => Storage) {
+    this.#failed = new VersionList("volans.undrawable", tab);
     this.#drawing = new VersionList("volans.drawing", tab);
     for (const version of this.#drawing.all()) {
-      this.#fatal.add(version);
+      this.#failed.add(version);
       this.#drawing.remove(version);
     }
   }
@@ -90,8 +89,7 @@ export class Undrawn {
       (version) =>
         !this.#done.has(version) &&
         !this.#away.has(version) &&
-        !this.#failed.has(version) &&
-        !this.#fatal.has(version),
+        !this.#failed.has(version),
     );
   }
 

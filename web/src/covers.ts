@@ -6,10 +6,7 @@ const NEAR = "50%";
 /** How long to keep the worker for somebody who goes on scrolling. */
 const IDLE = 10_000;
 
-const undrawn = new Undrawn(
-  () => localStorage,
-  () => sessionStorage,
-);
+const undrawn = new Undrawn(() => sessionStorage);
 const near = new Set<HTMLElement>();
 let current: { version: Version; stop: AbortController } | undefined;
 let drawer: Drawer | undefined;

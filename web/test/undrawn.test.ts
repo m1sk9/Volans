@@ -21,7 +21,7 @@ test("a card names the versions of its PDFs", () => {
 });
 
 test("an author goes on to the next PDF when one cannot be drawn", () => {
-  const undrawn = new Undrawn(memory(), memory());
+  const undrawn = new Undrawn(memory());
   assert.equal(undrawn.choose(["a/1", "b/2"]), "a/1");
   undrawn.fail("a/1");
   assert.equal(undrawn.choose(["a/1", "b/2"]), "b/2");
@@ -29,29 +29,30 @@ test("an author goes on to the next PDF when one cannot be drawn", () => {
   assert.equal(undrawn.choose(["a/1", "b/2"]), undefined);
 });
 
-test("a PDF that failed is not tried on later visits until it changes", () => {
-  const lasting = memory();
-  new Undrawn(lasting, memory()).fail("a/1");
+test("a PDF that failed is not tried again in the tab until it changes", () => {
+  const tab = memory();
+  new Undrawn(tab).fail("a/1");
 
-  const later = new Undrawn(lasting, memory());
+  const later = new Undrawn(tab);
   assert.equal(later.choose(["a/1"]), undefined);
   assert.equal(later.choose(["a/2"]), "a/2");
+  assert.equal(new Undrawn(memory()).choose(["a/1"]), "a/1");
 });
 
 test("a server that was away is not held against the PDF", () => {
-  const [lasting, tab] = [memory(), memory()];
-  const undrawn = new Undrawn(lasting, tab);
+  const tab = memory();
+  const undrawn = new Undrawn(tab);
   undrawn.miss("a/1");
   assert.equal(undrawn.choose(["a/1"]), undefined);
   assert.equal(undrawn.choose(["b/1"]), "b/1");
 
   undrawn.retry();
   assert.equal(undrawn.choose(["a/1"]), "a/1");
-  assert.equal(new Undrawn(lasting, tab).choose(["a/1"]), "a/1");
+  assert.equal(new Undrawn(tab).choose(["a/1"]), "a/1");
 });
 
 test("after three failures in a row to reach the server, nothing is tried", () => {
-  const undrawn = new Undrawn(memory(), memory());
+  const undrawn = new Undrawn(memory());
   undrawn.miss("a/1");
   undrawn.miss("b/1");
   undrawn.settle("c/1");
@@ -65,25 +66,25 @@ test("after three failures in a row to reach the server, nothing is tried", () =
 });
 
 test("a PDF that took the page down is left alone in that tab only", () => {
-  const [lasting, tab] = [memory(), memory()];
-  new Undrawn(lasting, tab).start("a/1");
+  const tab = memory();
+  new Undrawn(tab).start("a/1");
 
   for (let visit = 0; visit < 2; visit += 1) {
-    assert.equal(new Undrawn(lasting, tab).choose(["a/1"]), undefined);
+    assert.equal(new Undrawn(tab).choose(["a/1"]), undefined);
   }
-  assert.equal(new Undrawn(lasting, memory()).choose(["a/1"]), "a/1");
+  assert.equal(new Undrawn(memory()).choose(["a/1"]), "a/1");
 });
 
 test("a PDF given up in the middle is tried again", () => {
   const tab = memory();
-  const undrawn = new Undrawn(memory(), tab);
+  const undrawn = new Undrawn(tab);
   undrawn.start("a/1");
   undrawn.stop("a/1");
-  assert.equal(new Undrawn(memory(), tab).choose(["a/1"]), "a/1");
+  assert.equal(new Undrawn(tab).choose(["a/1"]), "a/1");
 });
 
 test("without storage, failures are remembered for the page", () => {
-  const undrawn = new Undrawn(blocked, blocked);
+  const undrawn = new Undrawn(blocked);
   undrawn.fail("a/1");
   assert.equal(undrawn.choose(["a/1", "b/1"]), "b/1");
 });
