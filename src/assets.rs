@@ -45,6 +45,7 @@ const OWN: &[(&str, &str, &[u8])] = &[
     script!("top"),
     script!("trail"),
     script!("undrawn"),
+    script!("whole"),
 ];
 
 pub fn own(name: &str) -> Option<Asset> {

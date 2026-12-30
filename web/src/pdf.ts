@@ -15,6 +15,10 @@ export interface PdfPage {
   getViewport: (options: { scale: number }) => Viewport;
   render: (options: { canvas: HTMLCanvasElement; viewport: Viewport }) => RenderTask;
   cleanup: () => boolean;
+  getOperatorList: () => Promise<{ argsArray: (unknown[] | null)[] }>;
+  /** The images of the page, and the fonts and images it shares with others. */
+  objs: Iterable<[string, unknown]>;
+  commonObjs: Iterable<[string, unknown]>;
 }
 export interface PdfDocument {
   numPages: number;

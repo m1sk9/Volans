@@ -55,11 +55,12 @@ The npm package does not contain `LICENSE_CORE_JS`, so it was taken from [the sa
    - `cmaps/`, `iccs/`
    - `standard_fonts/` (without `LiberationSans-*.ttf` and `LICENSE_LIBERATION`)
    - `wasm/` (without `quickjs-eval.*` and `LICENSE*QUICKJS`)
-4. Make the checksums again in `web/vendor`. `cargo test` checks that they match the embedded files.
+4. Run the web tests. `whole.test.ts` runs pdf.js itself, and fails when it no longer reports missing images, fonts and colours as the covers expect.
+5. Make the checksums again in `web/vendor`. `cargo test` checks that they match the embedded files.
 
    ```sh
    find pdfjs -type f | LC_ALL=C sort | xargs shasum -a 256 > pdfjs.sha256
    ```
 
-5. Look up the version of `core-js` in `pdf.min.mjs`. If it has changed, replace `LICENSE_CORE_JS` with the one of the same version.
-6. Update the tables in this document, then open PDFs with Japanese text, with Helvetica and Arial that are not embedded, with JPEG 2000 images, with a password, and a broken one to check them.
+6. Look up the version of `core-js` in `pdf.min.mjs`. If it has changed, replace `LICENSE_CORE_JS` with the one of the same version.
+7. Update the tables in this document, then open PDFs with Japanese text, with Helvetica and Arial that are not embedded, with JPEG 2000 images, with a password, and a broken one to check them.
