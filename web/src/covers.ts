@@ -58,10 +58,10 @@ function update(): void {
     }
     return;
   }
-  if (isLeft || document.hidden) {
+  if (isLeft) {
     return;
   }
-  const version = next();
+  const version = document.hidden ? undefined : next();
   if (!version) {
     idle ??= setTimeout(() => drawer?.rest(), IDLE);
     return;
@@ -72,6 +72,14 @@ function update(): void {
     clearTimeout(idle);
     idle = undefined;
     void work(version);
+  }
+}
+
+/** At once, because the browser may freeze or discard the page without another word. */
+function giveUp(): void {
+  if (current) {
+    undrawn.stop(current.version);
+    current.stop.abort();
   }
 }
 
@@ -203,7 +211,7 @@ if (results) {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     // Browsers do not draw in the background, which would look like a failure.
-    current?.stop.abort();
+    giveUp();
   } else {
     undrawn.retry();
     update();
@@ -211,10 +219,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   isLeft = true;
-  if (current) {
-    undrawn.stop(current.version);
-    current.stop.abort();
-  }
+  giveUp();
   drawer?.rest();
 });
 window.addEventListener("pageshow", () => {
