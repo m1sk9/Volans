@@ -45,7 +45,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - With Access configured, only `/healthz` may skip verification. Never log JWTs or email addresses.
 - Never write to SQLite when nothing has changed.
 - Never store a cover sent by a browser as it is. Check its size before decoding, encode it again, and accept it only for the version of the PDF it was drawn from.
-- Never record a failure of the network, the sign-in or one browser as a PDF that cannot be drawn.
+- Never record a failure of the network, the sign-in or one browser as a PDF that cannot be drawn. The only exception is a file of pdf.js that was missing for a moment: pdf.js does not say so, and the PDF is left alone in that tab.
 - Never put real titles or images in code, tests or commits. Tests create their own data.
 - Get approval before adding a direct dependency.
 

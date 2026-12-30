@@ -33,6 +33,8 @@ export type Outcome =
   | { kind: "unreadable" }
   /** This browser could not draw it, or not all of it. The next time it may. */
   | { kind: "failed" }
+  /** Its first page is white, as far as can be told. */
+  | { kind: "blank" }
   /** Something did not arrive. */
   | { kind: "away" };
 
@@ -54,6 +56,19 @@ function reasonOf(error: unknown): Exclude<Outcome["kind"], "drawn"> {
   return isCertain ? "unreadable" : "failed";
 }
 
+/**
+ * Whether the connection and the sign-in still give out the files of pdf.js, which
+ * does not say why something is missing. One stands for all of them.
+ */
+async function canLoadFiles(signal: AbortSignal): Promise<boolean> {
+  try {
+    const url = `${OPTIONS.wasmUrl}openjpeg.wasm`;
+    return (await fetch(url, { method: "HEAD", redirect: "manual", signal })).ok;
+  } catch {
+    return false;
+  }
+}
+
 interface Tools {
   pdfjs: PdfJs;
   worker: PdfWorker;
@@ -71,7 +86,7 @@ export class Drawer {
     // Ends with the cover, however that ends, unlike `signal`.
     const own = new AbortController();
     const parts = new FileParts(url, MAX_BYTES, own.signal, fetch);
-    let isStarted = false;
+    let isReady = false;
     let task: LoadingTask | undefined;
     let render: RenderTask | undefined;
     const canvas = document.createElement("canvas");
@@ -86,7 +101,7 @@ export class Drawer {
     let drawing = 0;
     let waiting = 0;
     const clock = setInterval(() => {
-      const isWaiting = !isStarted || parts.isWaiting;
+      const isWaiting = !isReady || parts.isWaiting;
       drawing = isWaiting ? 0 : drawing + 1;
       waiting = isWaiting ? waiting + 1 : 0;
       if (drawing > MAX_DRAWING) {
@@ -98,7 +113,7 @@ export class Drawer {
 
     const steps = async (): Promise<Outcome> => {
       const { pdfjs, worker } = await (this.#started ??= this.#start());
-      isStarted = true;
+      isReady = true;
       const transport = new pdfjs.PDFDataRangeTransport(await parts.open(), null);
       own.signal.throwIfAborted();
       transport.requestDataRange = (begin, end) => {
@@ -121,8 +136,10 @@ export class Drawer {
       render = page.render({ canvas, viewport });
       await render.promise;
       const pixels = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height);
-      if (!isWhole(page) || !pixels || isBlank(pixels.data)) {
-        return { kind: "failed" };
+      const kind = !pixels || !isWhole(page) ? "failed" : isBlank(pixels.data) ? "blank" : "drawn";
+      if (kind !== "drawn") {
+        isReady = false;
+        return { kind: (await canLoadFiles(own.signal)) ? kind : "away" };
       }
       const cover = await new Promise<Blob | null>((resolve) => {
         canvas.toBlob(resolve, "image/jpeg", QUALITY);
@@ -149,7 +166,8 @@ export class Drawer {
       discard(canvas);
       this.#taken += parts.loaded;
       await this.#close(task);
-      // A worker that ran out of memory, or misses a file of pdf.js, stays so.
+      // A worker that ran out of memory, or misses a file of pdf.js, stays so. Not after
+      // a white page: each new worker loads 1.4 MB, and somebody may have many of those.
       if (isSpoiled || this.#taken > WORKER_BYTES) {
         this.rest();
       }

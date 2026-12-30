@@ -66,9 +66,9 @@ The cover of a PDF is its first page. The server cannot draw PDFs, so the first 
 - Keeps the cover when the PDF is renamed or moved, makes it again when the PDF changes, and deletes it when the book is gone
 - Leaves the title on a PDF that has a password, is broken or needs more than 32 MiB for its first page, and does not try it again until it changes
 - Tries again on the next visit when the connection or the sign-in failed
-- Leaves the title when a browser could not draw a PDF, or not all of it, such as for lack of memory; that browser tries again in a new tab, and others whenever they show the book
+- Leaves the title when a browser could not draw a PDF, or not all of it, such as for lack of memory or because a file of pdf.js was missing for a moment; that browser tries again in a new tab, and others whenever they show the book
 - Leaves the title on a PDF whose first page is all white
-- Draws nothing in a browser that hides the pixels of pictures from pages, as some do against fingerprinting
+- Draws nothing in a browser that hides the pixels of pictures from pages, as some do against fingerprinting, or that has WebAssembly turned off; covers drawn elsewhere still show
 
 ### Returning to the List
 

@@ -11,7 +11,7 @@ const near = new Set<HTMLElement>();
 let current: { version: Version; stop: AbortController } | undefined;
 let drawer: Drawer | undefined;
 let isLeft = false;
-let isReadable: boolean | undefined;
+let isAble: boolean | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
 
 /** Some browsers give out noise instead of the pixels, to hide what they run on. */
@@ -67,8 +67,9 @@ function update(): void {
     return;
   }
   // Not earlier, so that a list without such cards is not slowed down.
-  isReadable ??= canReadPixels();
-  if (isReadable) {
+  // Without WebAssembly pdf.js converts colours only roughly.
+  isAble ??= typeof WebAssembly !== "undefined" && canReadPixels();
+  if (isAble) {
     clearTimeout(idle);
     idle = undefined;
     void work(version);
@@ -115,7 +116,7 @@ async function draw(url: string, signal: AbortSignal): Promise<Outcome> {
 }
 
 async function finish(version: Version, outcome: Outcome): Promise<void> {
-  if (outcome.kind === "failed") {
+  if (outcome.kind === "failed" || outcome.kind === "blank") {
     undrawn.fail(version);
     return;
   }
@@ -136,7 +137,10 @@ async function finish(version: Version, outcome: Outcome): Promise<void> {
 }
 
 /** The status of the answer, or 0 without one. Not stopped with the card: the work is done. */
-async function send(version: Version, outcome: Outcome): Promise<number> {
+async function send(
+  version: Version,
+  outcome: Extract<Outcome, { kind: "drawn" | "unreadable" }>,
+): Promise<number> {
   const [id, digest = ""] = version.split("/");
   const query = new URLSearchParams({ version: digest });
   const request: RequestInit = { method: "POST", redirect: "manual" };
