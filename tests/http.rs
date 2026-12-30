@@ -1295,6 +1295,20 @@ async fn a_drawn_cover_whose_file_was_removed_is_asked_for_again() {
 }
 
 #[tokio::test]
+async fn a_scan_notices_that_the_file_of_a_drawn_cover_was_removed() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+    app.draw(&id, &version, jpeg(600, 800)).await;
+    let stored = app.stored_thumbnails().remove(0);
+    fs::remove_file(app.data.path().join("thumbs").join(stored)).unwrap();
+
+    app.rescan();
+
+    assert_eq!(app.version(&id).await, version);
+}
+
+#[tokio::test]
 async fn a_cover_wins_over_a_failure_and_the_first_cover_stays() {
     let app = App::new();
     let id = app.add_pdf("a.pdf", &pdf_body());

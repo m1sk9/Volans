@@ -209,7 +209,9 @@ impl Library {
             .iter()
             .map(|(id, pdf)| thumbnail_name(id, &pdf_version(pdf)));
         let wanted: HashSet<_> = covers.chain(pdfs).collect();
-        lock(&self.drawn).retain(|name, _| wanted.contains(name));
+        // Without a file, too, so that a list asks again for a cover that was removed.
+        lock(&self.drawn)
+            .retain(|name, _| wanted.contains(name) && self.thumbnails.join(name).exists());
         remove_thumbnails(&self.thumbnails, |name| {
             !name.ends_with(UNFINISHED) && !wanted.contains(name)
         })?;
