@@ -1309,6 +1309,21 @@ async fn a_scan_notices_that_the_file_of_a_drawn_cover_was_removed() {
 }
 
 #[tokio::test]
+async fn a_cover_that_cannot_be_stored_leaves_nothing_behind() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+    // Something in the way of the last step, when the file is already written.
+    let name = format!("{id}-{version}.jpg");
+    fs::create_dir(app.data.path().join("thumbs").join(&name)).unwrap();
+
+    let status = app.draw(&id, &version, jpeg(600, 800)).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(app.stored_thumbnails(), [name]);
+}
+
+#[tokio::test]
 async fn a_cover_wins_over_a_failure_and_the_first_cover_stays() {
     let app = App::new();
     let id = app.add_pdf("a.pdf", &pdf_body());

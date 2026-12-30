@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, Cursor, Read, Seek};
+use std::io::{self, Cursor, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
@@ -304,21 +304,34 @@ impl Library {
         if found.is_some_and(|found| found.is_some() || size.is_none()) {
             return Ok(Drawn::Kept);
         }
-        let unfinished = self.write_unfinished(&body)?;
         // Nobody would draw it again if a power cut left an empty file.
-        File::open(&unfinished)?.sync_all()?;
-        fs::rename(&unfinished, self.thumbnails.join(&name))?;
+        self.store_thumbnail(&name, &body, File::sync_all)?;
         drawn.insert(name, size);
         Ok(Drawn::Kept)
     }
 
-    fn write_unfinished(&self, body: &[u8]) -> io::Result<PathBuf> {
-        let path = self.thumbnails.join(format!(
+    /// Puts the file in place whole or not at all.
+    fn store_thumbnail(
+        &self,
+        name: &str,
+        body: &[u8],
+        settle: impl FnOnce(&File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let unfinished = self.thumbnails.join(format!(
             "{}.{UNFINISHED}",
             self.unfinished.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::write(&path, body)?;
-        Ok(path)
+        let stored = File::create(&unfinished)
+            .and_then(|mut file| {
+                file.write_all(body)?;
+                settle(&file)
+            })
+            .and_then(|()| fs::rename(&unfinished, self.thumbnails.join(name)));
+        if stored.is_err() {
+            // The disk may be full, and only the next start would remove it.
+            let _ = fs::remove_file(&unfinished);
+        }
+        stored
     }
 
     /// `Absent` when the cover needs more than the `granted` shares, because it was
@@ -354,12 +367,7 @@ impl Library {
             tracing::warn!("a cover could not be decoded");
         }
         let body = body.unwrap_or_default();
-        let unfinished = self.write_unfinished(&body)?;
-        fs::rename(
-            &unfinished,
-            self.thumbnails
-                .join(thumbnail_name(id, &page_version(&page))),
-        )?;
+        self.store_thumbnail(&thumbnail_name(id, &page_version(&page)), &body, |_| Ok(()))?;
         Ok(if body.is_empty() {
             Thumbnail::Unavailable
         } else {
