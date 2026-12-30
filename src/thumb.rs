@@ -58,18 +58,30 @@ pub fn measure(kind: ImageKind, mut file: impl Read + Seek) -> Option<Size> {
 
 /// Makes a JPEG that fits in a `LONG_EDGE` square, never larger than the original.
 pub fn render(kind: ImageKind, body: &[u8]) -> Option<Vec<u8>> {
-    render_within(MAX_PIXELS, kind, body)
+    render_within(MAX_PIXELS, kind, body, Profile::Kept)
 }
 
 /// Makes the thumbnail of a PDF from the JPEG that a browser drew of it, and its
 /// size. The input can be anything, so none of its bytes are kept.
 pub fn render_drawn(body: &[u8]) -> Option<(Vec<u8>, Size)> {
-    let body = render_within(MAX_DRAWN_PIXELS, ImageKind::Jpeg, body)?;
+    let body = render_within(MAX_DRAWN_PIXELS, ImageKind::Jpeg, body, Profile::Dropped)?;
     let size = measure(ImageKind::Jpeg, Cursor::new(&body))?;
     Some((body, size))
 }
 
-fn render_within(max_pixels: u64, kind: ImageKind, body: &[u8]) -> Option<Vec<u8>> {
+/// What happens to the colour profile of the original.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Kept,
+    Dropped,
+}
+
+fn render_within(
+    max_pixels: u64,
+    kind: ImageKind,
+    body: &[u8],
+    profile: Profile,
+) -> Option<Vec<u8>> {
     without_panic(|| {
         let mut decoder = reader(kind, Cursor::new(body)).into_decoder().ok()?;
         let (width, height) = decoder.dimensions();
@@ -82,7 +94,10 @@ fn render_within(max_pixels: u64, kind: ImageKind, body: &[u8]) -> Option<Vec<u8
         remaining.reserve(decoder.total_bytes()).ok()?;
         decoder.set_limits(remaining).ok()?;
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        let profile = decoder.icc_profile().ok().flatten();
+        let profile = match profile {
+            Profile::Kept => decoder.icc_profile().ok().flatten(),
+            Profile::Dropped => None,
+        };
         let mut image = shrink(DynamicImage::from_decoder(decoder).ok()?);
         image.apply_orientation(orientation);
         encode(&on_white(&image), profile).ok()
@@ -306,6 +321,20 @@ mod tests {
         assert_eq!(decoded(&made).dimensions(), (800, 600));
         assert_ne!(made, body);
         assert!(!made.windows(4).any(|part| part == b"Exif"));
+    }
+
+    #[test]
+    fn only_a_drawn_cover_loses_its_colour_profile() {
+        let mut profile = vec![0; 200];
+        profile[16..20].copy_from_slice(b"RGB ");
+        let mut body = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut body);
+        encoder.set_icc_profile(profile).unwrap();
+        encoder.encode_image(&half_red(80, 60)).unwrap();
+        let has_profile = |made: &[u8]| made.windows(11).any(|part| part == b"ICC_PROFILE");
+
+        assert!(has_profile(&render(ImageKind::Jpeg, &body).unwrap()));
+        assert!(!has_profile(&render_drawn(&body).unwrap().0));
     }
 
     #[test]
