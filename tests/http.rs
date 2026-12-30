@@ -86,7 +86,9 @@ impl App {
     }
 
     fn add_pdf(&self, name: &str, body: &[u8]) -> String {
-        fs::write(self.root.path().join(name), body).unwrap();
+        let path = self.root.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
         self.rescan();
         let entries = self.library.store().entries().unwrap();
         let mut entries = entries.into_iter();
@@ -148,6 +150,32 @@ impl App {
         text(response).await
     }
 
+    /// What the list says can be drawn, as `<id>/<version>`.
+    async fn undrawn(&self, path: &str) -> Vec<String> {
+        between(&self.html(path).await, "data-draw=\"", "\"")
+    }
+
+    async fn version(&self, id: &str) -> String {
+        let undrawn = self.undrawn("/").await;
+        let found = undrawn.iter().find_map(|item| item.strip_prefix(id));
+        found.unwrap().trim_start_matches('/').to_owned()
+    }
+
+    async fn draw(&self, id: &str, version: &str, body: Vec<u8>) -> StatusCode {
+        let path = format!("/api/works/{id}/thumb?version={version}");
+        let request = request(Method::POST, &path)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .body(Body::from(body))
+            .unwrap();
+        self.send(request).await.status()
+    }
+
+    async fn give_up(&self, id: &str, version: &str) -> StatusCode {
+        let path = format!("/api/works/{id}/thumb?version={version}&failed=true");
+        let request = request(Method::POST, &path).body(Body::empty()).unwrap();
+        self.send(request).await.status()
+    }
+
     async fn thumbnail(&self) -> Response<Body> {
         self.get(&format!("/api/works/{}/thumb", self.id())).await
     }
@@ -180,6 +208,14 @@ fn pdf_body() -> Vec<u8> {
     let mut body = b"%PDF-1.7\n".to_vec();
     body.extend((0..1000_u32).flat_map(u32::to_le_bytes));
     body
+}
+
+fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut body = Cursor::new(Vec::new());
+    RgbImage::from_pixel(width, height, Rgb([60, 60, 200]))
+        .write_to(&mut body, ImageFormat::Jpeg)
+        .unwrap();
+    body.into_inner()
 }
 
 fn png(number: u32) -> Vec<u8> {
@@ -1134,4 +1170,226 @@ async fn books_to_continue_and_search_results_link_to_the_author() {
         author_links(&files),
         [(author, "架空| / シリーズ".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn a_cover_drawn_by_a_browser_is_made_anew_and_shown_in_every_list() {
+    let app = App::new();
+    let id = app.add_pdf("author/a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+    let author = app.author("author").await;
+    let thumb = format!("/api/works/{id}/thumb");
+    assert_eq!(app.get(&thumb).await.status(), StatusCode::NOT_FOUND);
+    let sent = jpeg(800, 400);
+
+    assert_eq!(
+        app.draw(&id, &version, sent.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let response = app.get(&thumb).await;
+    assert_eq!(response.headers()["content-type"], "image/jpeg");
+    let stored = body(response).await;
+    assert_ne!(stored, sent);
+    let picture = image::load_from_memory_with_format(&stored, ImageFormat::Jpeg).unwrap();
+    assert_eq!((picture.width(), picture.height()), (800, 400));
+    let image = format!(r#"<img class="art" src="{thumb}" width="800" height="400""#);
+    for path in ["/", "/authors", &author] {
+        assert!(app.html(path).await.contains(&image), "{path}");
+        assert!(app.undrawn(path).await.is_empty(), "{path}");
+    }
+    assert!(app.search("author").await.contains(&image));
+}
+
+#[tokio::test]
+async fn a_drawn_cover_outlives_a_restart_and_a_rename_but_not_the_pdf() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+    app.draw(&id, &version, jpeg(600, 800)).await;
+    let stored = app.stored_thumbnails();
+    assert_eq!(stored.len(), 1);
+
+    fs::create_dir(app.root.path().join("moved")).unwrap();
+    let moved = app.root.path().join("moved/b.pdf");
+    fs::rename(app.root.path().join("a.pdf"), &moved).unwrap();
+    app.rescan();
+    assert_eq!(app.stored_thumbnails(), stored);
+    let again = Library::open(app.root.path().to_owned(), app.data.path()).unwrap();
+    let entries = again.entries().unwrap();
+    let cover = entries.iter().find(|entry| entry.id == id).unwrap().cover;
+    assert_eq!(
+        cover.map(|size| (size.width, size.height)),
+        Some((600, 800))
+    );
+
+    fs::remove_file(moved).unwrap();
+    app.rescan();
+    assert!(app.stored_thumbnails().is_empty());
+}
+
+#[tokio::test]
+async fn a_cover_of_an_older_version_of_a_pdf_is_refused() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let old = app.version(&id).await;
+    app.draw(&id, &old, jpeg(600, 800)).await;
+    let changed = [pdf_body(), b"more".to_vec()].concat();
+
+    // On the disk, but not known before the next scan.
+    fs::write(app.root.path().join("a.pdf"), &changed).unwrap();
+    assert_eq!(
+        app.draw(&id, &old, jpeg(600, 800)).await,
+        StatusCode::CONFLICT
+    );
+
+    app.rescan();
+    assert!(app.stored_thumbnails().is_empty());
+    for status in [
+        app.draw(&id, &old, jpeg(600, 800)).await,
+        app.give_up(&id, &old).await,
+    ] {
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert!(app.stored_thumbnails().is_empty());
+
+    let new = app.version(&id).await;
+    assert_ne!(new, old);
+    assert_eq!(
+        app.draw(&id, &new, jpeg(600, 800)).await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_pdf_that_cannot_be_drawn_is_not_offered_again_until_it_changes() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+
+    assert_eq!(app.give_up(&id, &version).await, StatusCode::NO_CONTENT);
+
+    assert!(app.undrawn("/").await.is_empty());
+    let thumb = format!("/api/works/{id}/thumb");
+    assert_eq!(app.get(&thumb).await.status(), StatusCode::NOT_FOUND);
+    app.rescan();
+    assert!(app.undrawn("/").await.is_empty());
+
+    app.add_pdf("a.pdf", &[pdf_body(), b"more".to_vec()].concat());
+    assert_eq!(app.undrawn("/").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_drawn_cover_whose_file_was_removed_is_asked_for_again() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+    app.draw(&id, &version, jpeg(600, 800)).await;
+    let stored = app.stored_thumbnails().remove(0);
+    fs::remove_file(app.data.path().join("thumbs").join(stored)).unwrap();
+
+    let response = app.get(&format!("/api/works/{id}/thumb")).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.version(&id).await, version);
+}
+
+#[tokio::test]
+async fn a_cover_wins_over_a_failure_and_the_first_cover_stays() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+    let thumb = format!("/api/works/{id}/thumb");
+
+    app.give_up(&id, &version).await;
+    app.draw(&id, &version, jpeg(600, 800)).await;
+    let first = body(app.get(&thumb).await).await;
+    app.give_up(&id, &version).await;
+    app.draw(&id, &version, jpeg(300, 200)).await;
+
+    assert_eq!(body(app.get(&thumb).await).await, first);
+}
+
+#[tokio::test]
+async fn covers_drawn_at_the_same_time_leave_one_whole_file() {
+    let app = App::new();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+
+    let requests: Vec<_> = (0..12)
+        .map(|_| {
+            let path = format!("/api/works/{id}/thumb?version={version}");
+            let request = request(Method::POST, &path)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .body(Body::from(jpeg(600, 800)))
+                .unwrap();
+            tokio::spawn(app.router.clone().oneshot(request))
+        })
+        .collect();
+    for request in requests {
+        let status = request.await.unwrap().unwrap().status();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    assert_eq!(app.stored_thumbnails().len(), 1);
+    let stored = body(app.get(&format!("/api/works/{id}/thumb")).await).await;
+    assert!(image::load_from_memory_with_format(&stored, ImageFormat::Jpeg).is_ok());
+}
+
+#[tokio::test]
+async fn anything_but_a_small_jpeg_of_a_pdf_is_refused() {
+    let app = App::new();
+    app.replace_cover(&picture(30, 40));
+    let images = app.id();
+    let id = app.add_pdf("a.pdf", &pdf_body());
+    let version = app.version(&id).await;
+
+    for (body, status) in [
+        (picture(30, 40), StatusCode::BAD_REQUEST),
+        (jpeg(900, 800), StatusCode::BAD_REQUEST),
+        (jpeg(30, 40)[..200].to_vec(), StatusCode::BAD_REQUEST),
+        (Vec::new(), StatusCode::BAD_REQUEST),
+        (vec![0xff; 1024 * 1024 + 1], StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        assert_eq!(app.draw(&id, &version, body).await, status);
+    }
+    for other in [images.as_str(), "none", "..%2F..%2Fvolans.db"] {
+        let status = app.draw(other, &version, jpeg(30, 40)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    for version in ["", "0", "..%2Fx"] {
+        let status = app.draw(&id, version, jpeg(30, 40)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let path = format!("/api/works/{id}/thumb?version={version}");
+    let plain = request(Method::POST, &path).body(Body::from(jpeg(30, 40)));
+    let status = app.send(plain.unwrap()).await.status();
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let elsewhere = request(Method::POST, &path)
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::from(jpeg(30, 40)));
+    let status = app.send(elsewhere.unwrap()).await.status();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    assert!(app.stored_thumbnails().is_empty());
+}
+
+#[tokio::test]
+async fn an_author_with_only_pdfs_offers_all_of_them_until_there_is_a_cover() {
+    let app = App::new();
+    let first = app.add_pdf("author/1.pdf", &pdf_body());
+    let second = app.add_pdf("author/2.pdf", &[pdf_body(), b"2".to_vec()].concat());
+    let versions = [app.version(&first).await, app.version(&second).await];
+    let both = format!("{first}/{} {second}/{}", versions[0], versions[1]);
+    assert_eq!(app.undrawn("/authors").await, [both]);
+
+    app.give_up(&first, &versions[0]).await;
+    let rest = format!("{second}/{}", versions[1]);
+    assert_eq!(app.undrawn("/authors").await, [rest]);
+
+    app.draw(&second, &versions[1], jpeg(600, 800)).await;
+    assert!(app.undrawn("/authors").await.is_empty());
+    let page = app.html("/authors").await;
+    assert!(page.contains(&format!(r#"src="/api/works/{second}/thumb""#)));
 }

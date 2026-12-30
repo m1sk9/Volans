@@ -55,8 +55,18 @@ The URL of an author has an ID instead of the name. The IDs are made with a rand
 
 The first page of an image book becomes its cover, a JPEG of 800px on the long edge. It is made when it is first shown, made again when the first page changes, and deleted when the book is gone.
 
-- PDFs, broken images and images over 80 million pixels get a card with only the title
-- The button at the top right of the list hides covers; the browser remembers the choice, and hidden covers are not loaded
+- Broken images and images over 80 million pixels get a card with only the title
+- The button at the top right of the list hides covers; the browser remembers the choice, and hidden covers are neither loaded nor drawn
+
+The cover of a PDF is its first page. The server cannot draw PDFs, so the first browser that shows the book draws the cover and sends it to the server, which keeps it for every device.
+
+- Shows the title until the cover is ready, and then puts it in the same place, so nothing moves; the next time the list is opened, the cover has the shape of the page
+- Draws only the books on or near the screen, one at a time, and stops when they leave it
+- Reads only the parts of the file it needs, at most 32 MiB
+- Keeps the cover when the PDF is renamed or moved, makes it again when the PDF changes, and deletes it when the book is gone
+- Leaves the title on a PDF that has a password, is broken or needs more than 32 MiB for its first page, and does not try it again until it changes
+- Tries again on the next visit when the connection or the sign-in failed; when only this browser could not draw a PDF, only this browser leaves it alone
+- Draws nothing in a browser that hides the pixels of pictures from pages, as some do against fingerprinting
 
 ### Returning to the List
 
@@ -216,6 +226,7 @@ Give the container 1 GiB. Volans needs little while you read, and the most while
 | --------------------------------------------------------------------------------------------- | ------ |
 | Reading images of 1 to 12 MB, 6 pages at once                                                 | 70 MB  |
 | Making 400 covers of 3 to 18 million pixels, requested 48 at once, while scanning and listing | 200 MB |
+| Keeping 210 covers of PDFs that browsers send, 48 at once                                    | 25 MB  |
 
 A single picture of about 80 million pixels, the largest that gets a cover, needs more, depending on its format:
 

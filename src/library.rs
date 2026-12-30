@@ -1,12 +1,12 @@
 use crate::author::{self, Author, Key};
 use crate::media::{self, FileKind, ImageKind};
 use crate::natural::NaturalKey;
-use crate::scan::{self, Page, Scan};
+use crate::scan::{self, Page, Pdf, Scan};
 use crate::search::{self, Hits};
 use crate::store::{self, Entry, Store};
 use crate::thumb::{self, Size};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Cursor, Read, Seek};
@@ -63,6 +63,19 @@ pub enum Thumbnail {
     Unavailable,
 }
 
+/// What became of a cover sent by a browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawn {
+    /// Stored now, or there was one already.
+    Kept,
+    /// There is no such PDF.
+    UnknownWork,
+    /// The PDF is not the one that was drawn any more.
+    Outdated,
+    /// Not a picture that can be a cover.
+    Refused,
+}
+
 /// How much thumbnail work may run at once. An ordinary page takes one share
 /// and a large picture all of them, which bounds the memory.
 pub const THUMBNAIL_SHARES: u32 = 4;
@@ -83,6 +96,10 @@ pub struct Library {
     unfinished: AtomicU64,
     authors_key: Key,
     index: Mutex<Option<search::Index>>,
+    /// The sizes of the covers of PDFs by the names of their files, or `None` for
+    /// a PDF that cannot be drawn. Only what is stored, so that a list does not
+    /// read all of them each time.
+    drawn: Mutex<HashMap<String, Option<Size>>>,
     store: Mutex<Store>,
     summary: Mutex<Summary>,
     scanning: Mutex<()>,
@@ -105,6 +122,7 @@ impl Library {
             unfinished: AtomicU64::default(),
             authors_key: Key::open(&data.join(AUTHORS_KEY))?,
             index: Mutex::default(),
+            drawn: Mutex::default(),
             store: Mutex::new(store),
             summary: Mutex::default(),
             scanning: Mutex::default(),
@@ -119,9 +137,29 @@ impl Library {
         *lock(&self.summary)
     }
 
+    /// The works in the library, in no order.
+    pub fn entries(&self) -> Result<Vec<Entry>, Error> {
+        let (mut entries, pdfs) = {
+            let store = self.store();
+            (store.entries()?, store.pdfs()?)
+        };
+        let pdfs: HashMap<_, _> = pdfs.into_iter().collect();
+        let mut drawn = lock(&self.drawn);
+        for entry in &mut entries {
+            if let Some(pdf) = pdfs.get(&entry.id) {
+                let version = pdf_version(pdf);
+                match self.find_drawn(&mut drawn, &thumbnail_name(&entry.id, &version)) {
+                    Some(size) => entry.cover = size,
+                    None => entry.undrawn = Some(version),
+                }
+            }
+        }
+        Ok(entries)
+    }
+
     /// The works in the library, in the order of the list.
     pub fn works(&self) -> Result<Vec<Entry>, Error> {
-        let mut works = self.store().entries()?;
+        let mut works = self.entries()?;
         works
             .sort_by_cached_key(|work| (NaturalKey::new(work.title.as_bytes()), work.path.clone()));
         Ok(works)
@@ -160,12 +198,18 @@ impl Library {
 
     /// Removes thumbnails of works that are gone and of covers that changed.
     fn forget_thumbnails(&self) -> Result<(), Error> {
-        let wanted: HashSet<_> = self
-            .store()
-            .covers()?
+        let (covers, pdfs) = {
+            let store = self.store();
+            (store.covers()?, store.pdfs()?)
+        };
+        let covers = covers
             .iter()
-            .map(|(id, page)| thumbnail_name(id, page))
-            .collect();
+            .map(|(id, page)| thumbnail_name(id, &page_version(page)));
+        let pdfs = pdfs
+            .iter()
+            .map(|(id, pdf)| thumbnail_name(id, &pdf_version(pdf)));
+        let wanted: HashSet<_> = covers.chain(pdfs).collect();
+        lock(&self.drawn).retain(|name, _| wanted.contains(name));
         remove_thumbnails(&self.thumbnails, |name| {
             !name.ends_with(UNFINISHED) && !wanted.contains(name)
         })?;
@@ -174,10 +218,14 @@ impl Library {
 
     /// Looks for a stored thumbnail without making one.
     pub fn thumbnail(&self, id: &str) -> Result<Thumbnail, Error> {
-        let Some((page, size)) = self.store().cover(id)? else {
-            return Ok(Thumbnail::Unavailable);
+        let cover = self.store().cover(id)?;
+        let Some((page, size)) = cover else {
+            return self.drawn_thumbnail(id);
         };
-        match fs::read(self.thumbnails.join(thumbnail_name(id, &page))) {
+        match fs::read(
+            self.thumbnails
+                .join(thumbnail_name(id, &page_version(&page))),
+        ) {
             // An empty file marks a cover that could not be decoded, so that it
             // is not tried again each time the list is shown.
             Ok(body) if body.is_empty() => Ok(Thumbnail::Unavailable),
@@ -188,6 +236,87 @@ impl Library {
             ))),
             Err(error) => Err(error.into()),
         }
+    }
+
+    fn drawn_thumbnail(&self, id: &str) -> Result<Thumbnail, Error> {
+        let Some((_, pdf)) = self.store().pdf(id)? else {
+            return Ok(Thumbnail::Unavailable);
+        };
+        let name = thumbnail_name(id, &pdf_version(&pdf));
+        match fs::read(self.thumbnails.join(&name)) {
+            Ok(body) if !body.is_empty() => Ok(Thumbnail::Ready(body)),
+            Ok(_) => Ok(Thumbnail::Unavailable),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Somebody emptied the folder, so the next list asks for it again.
+                lock(&self.drawn).remove(&name);
+                Ok(Thumbnail::Unavailable)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// `None` when nothing is stored, or nothing that can be shown.
+    fn find_drawn(
+        &self,
+        drawn: &mut HashMap<String, Option<Size>>,
+        name: &str,
+    ) -> Option<Option<Size>> {
+        if let Some(known) = drawn.get(name) {
+            return Some(*known);
+        }
+        let file = File::open(self.thumbnails.join(name)).ok()?;
+        let found = if file.metadata().ok()?.len() == 0 {
+            None
+        } else {
+            Some(thumb::measure(ImageKind::Jpeg, file)?)
+        };
+        drawn.insert(name.to_owned(), found);
+        Some(found)
+    }
+
+    /// Stores the cover of a PDF that a browser drew from this version of it.
+    /// Without one, remembers that this version cannot be drawn.
+    pub fn save_drawn(&self, id: &str, version: &str, body: Option<&[u8]>) -> Result<Drawn, Error> {
+        let Some((_, pdf)) = self.store().pdf(id)? else {
+            return Ok(Drawn::UnknownWork);
+        };
+        // The file too: since the scan the browser may have drawn a newer one.
+        let is_current = version == pdf_version(&pdf)
+            && match self.pdf_path(id)? {
+                Some(path) => Pdf::from(&fs::metadata(path)?) == pdf,
+                None => false,
+            };
+        if !is_current {
+            return Ok(Drawn::Outdated);
+        }
+        let (body, size) = match body.map(thumb::render_drawn) {
+            Some(Some((body, size))) => (body, Some(size)),
+            Some(None) => return Ok(Drawn::Refused),
+            None => (Vec::new(), None),
+        };
+        let name = thumbnail_name(id, version);
+        // Held until the file is in place, so that a tab that failed cannot undo
+        // the cover of another that did not.
+        let mut drawn = lock(&self.drawn);
+        let found = self.find_drawn(&mut drawn, &name);
+        if found.is_some_and(|found| found.is_some() || size.is_none()) {
+            return Ok(Drawn::Kept);
+        }
+        let unfinished = self.write_unfinished(&body)?;
+        // Nobody would draw it again if a power cut left an empty file.
+        File::open(&unfinished)?.sync_all()?;
+        fs::rename(&unfinished, self.thumbnails.join(&name))?;
+        drawn.insert(name, size);
+        Ok(Drawn::Kept)
+    }
+
+    fn write_unfinished(&self, body: &[u8]) -> io::Result<PathBuf> {
+        let path = self.thumbnails.join(format!(
+            "{}.{UNFINISHED}",
+            self.unfinished.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&path, body)?;
+        Ok(path)
     }
 
     /// `Absent` when the cover needs more than the `granted` shares, because it was
@@ -223,12 +352,12 @@ impl Library {
             tracing::warn!("a cover could not be decoded");
         }
         let body = body.unwrap_or_default();
-        let unfinished = self.thumbnails.join(format!(
-            "{}.{UNFINISHED}",
-            self.unfinished.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::write(&unfinished, &body)?;
-        fs::rename(&unfinished, self.thumbnails.join(thumbnail_name(id, &page)))?;
+        let unfinished = self.write_unfinished(&body)?;
+        fs::rename(
+            &unfinished,
+            self.thumbnails
+                .join(thumbnail_name(id, &page_version(&page))),
+        )?;
         Ok(if body.is_empty() {
             Thumbnail::Unavailable
         } else {
@@ -253,7 +382,7 @@ impl Library {
 
     /// The real path of a PDF, checked to still be one inside the library.
     pub fn pdf_path(&self, id: &str) -> Result<Option<PathBuf>, Error> {
-        let Some(relative) = self.store().pdf(id)? else {
+        let Some((relative, _)) = self.store().pdf(id)? else {
             return Ok(None);
         };
         let Some(path) = resolve(&self.root, &[&relative])? else {
@@ -297,18 +426,35 @@ fn read_image(file: File) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// The name changes with the cover, so an outdated thumbnail is never shown.
-fn thumbnail_name(id: &str, page: &Page) -> String {
+fn thumbnail_name(id: &str, version: &str) -> String {
+    format!("{id}-{version}.jpg")
+}
+
+fn page_version(page: &Page) -> String {
+    version(
+        page.size,
+        page.mtime_ns,
+        &[page.kind.mime().as_bytes(), &page.name],
+    )
+}
+
+/// Without the name, which a rename changes and the file does not.
+fn pdf_version(pdf: &Pdf) -> String {
+    version(pdf.size, pdf.mtime_ns, &[b"application/pdf"])
+}
+
+fn version(size: i64, mtime_ns: i64, rest: &[&[u8]]) -> String {
     let mut hasher = Sha256::new();
     hasher.update([thumb::VERSION]);
-    hasher.update(page.size.to_le_bytes());
-    hasher.update(page.mtime_ns.to_le_bytes());
-    hasher.update(page.kind.mime());
-    hasher.update(&page.name);
-    let digest: String = hasher.finalize()[..8]
+    hasher.update(size.to_le_bytes());
+    hasher.update(mtime_ns.to_le_bytes());
+    for part in rest {
+        hasher.update(part);
+    }
+    hasher.finalize()[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("{id}-{digest}.jpg")
+        .collect()
 }
 
 /// Touches only names this program gives, in case the folder held other files.

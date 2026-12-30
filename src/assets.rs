@@ -25,6 +25,8 @@ const OWN: &[(&str, &str, &[u8])] = &[
     ("style.css", CSS, include_bytes!("../web/static/style.css")),
     script!("before"),
     script!("comeback"),
+    script!("covers"),
+    script!("drawer"),
     script!("images"),
     script!("layout"),
     script!("list"),
@@ -33,6 +35,7 @@ const OWN: &[(&str, &str, &[u8])] = &[
     script!("pdf"),
     script!("place"),
     script!("progress"),
+    script!("ranges"),
     script!("reader"),
     script!("remember"),
     script!("renewal"),
@@ -41,6 +44,7 @@ const OWN: &[(&str, &str, &[u8])] = &[
     script!("swipe"),
     script!("top"),
     script!("trail"),
+    script!("undrawn"),
 ];
 
 pub fn own(name: &str) -> Option<Asset> {

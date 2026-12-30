@@ -31,6 +31,15 @@ pub struct Pdf {
     pub mtime_ns: i64,
 }
 
+impl From<&Metadata> for Pdf {
+    fn from(metadata: &Metadata) -> Self {
+        Self {
+            size: i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+            mtime_ns: mtime_ns(metadata),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {
     Images(Vec<Page>),
@@ -245,8 +254,8 @@ impl Scanner<'_> {
         if metadata.len() == 0 {
             return Ok(Outcome::Rejected(IssueReason::Empty));
         }
-        let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
-        let mtime_ns = mtime_ns(metadata);
+        let pdf = Pdf::from(metadata);
+        let Pdf { size, mtime_ns } = pdf;
         let key = path.as_os_str().as_bytes();
         let known = self
             .previous
@@ -258,7 +267,6 @@ impl Scanner<'_> {
         {
             return Ok(Outcome::Page(page.clone()));
         }
-        let pdf = Pdf { size, mtime_ns };
         if let Some((known, _)) = self.previous.pdfs.get(key)
             && *known == pdf
         {

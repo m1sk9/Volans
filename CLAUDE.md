@@ -9,7 +9,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `src/store.rs`: SQLite. When you change the schema, raise `user_version` and write a migration
 - `src/thumb.rs`: measures and shrinks covers (pure functions). Raise `VERSION` when a change alters the output
 - `src/author.rs`: derives the authors from the paths of the works, and their IDs from a key kept in the data folder
-- `src/library.rs`: connects scanning and storage, reads the original pages, and keeps the thumbnails
+- `src/library.rs`: connects scanning and storage, reads the original pages, and keeps the thumbnails, including the covers of PDFs that browsers send
 - `src/memory.rs`: makes glibc return freed memory to the system. `main` calls it before starting any thread
 - `src/search.rs`: evens out spelling variants and searches (pure functions). The index stays in memory
 - `src/access.rs`: verifies the JWT of Cloudflare Access and refreshes the public keys
@@ -23,6 +23,10 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `web/src/before.ts`: decides where the list was before a search. Does not touch the DOM
 - `web/src/comeback.ts`: reads the place of the opened card from the list, and brings the list back to it
 - `web/src/top.ts`: the button that leads back to the top of a long list
+- `web/src/covers.ts`: finds the PDFs on the screen without a cover, has them drawn one at a time, and sends the covers to the server
+- `web/src/drawer.ts`: draws the first page of a PDF, with the way to pdf.js in `pdf.ts`. `covers.ts` loads it only when a cover is missing
+- `web/src/undrawn.ts`: decides which PDFs to draw, and remembers those that failed. Does not touch the DOM
+- `web/src/ranges.ts`: reads the parts of a file for `drawer.ts`, up to a limit. Does not touch the DOM
 - `web/src/reader.ts`: the reader. Keep the differences between images and PDFs inside `images.ts` and `pdf.ts`
 - `nav.ts`, `pages.ts`, `progress.ts`, `spread.ts`, `swipe.ts`, `layout.ts`, `renewal.ts`: the parts of the reader that do not touch the DOM
 - `web/vendor/`: pdf.js. Never edit it by hand; replace it by following the `README.md` in it
@@ -39,6 +43,8 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - Never listen on anything but 127.0.0.1 with `--no-auth`.
 - With Access configured, only `/healthz` may skip verification. Never log JWTs or email addresses.
 - Never write to SQLite when nothing has changed.
+- Never store a cover sent by a browser as it is. Check its size before decoding, encode it again, and accept it only for the version of the PDF it was drawn from.
+- Never record a failure of the network or the sign-in as a PDF that cannot be drawn.
 - Never put real titles or images in code, tests or commits. Tests create their own data.
 - Get approval before adding a direct dependency.
 

@@ -10,7 +10,7 @@
         {% for author in authors %}
         <li class="work {{ author.shape() }}"><div class="item">
           {% if let Some((work, cover)) = &author.cover %}<img class="art" src="/api/works/{{ work }}/thumb" width="{{ cover.width }}" height="{{ cover.height }}" alt="" loading="lazy" decoding="async">
-          {%- else %}<span class="paper" aria-hidden="true"><b>{{ author.name }}</b><i>No cover</i></span>
+          {%- else %}<span class="paper" aria-hidden="true"{% if !author.undrawn.0.is_empty() %} data-draw="{{ author.undrawn.0 }}"{% endif %}><b>{{ author.name }}</b><i>No cover</i></span>
           {%- endif %}
           <span class="cap">
             <span class="name"><a class="open" href="/authors/{{ author.id }}">{{ author.name }}</a></span>

@@ -13,6 +13,8 @@ pub const VERSION: u8 = 1;
 pub const LONG_EDGE: u32 = 800;
 /// Enough for an A3 sheet scanned at 600 dpi.
 pub const MAX_PIXELS: u64 = 80_000_000;
+/// For a cover drawn by a browser, which has no reason to send a larger one.
+const MAX_DRAWN_PIXELS: u64 = LONG_EDGE as u64 * LONG_EDGE as u64;
 const QUALITY: u8 = 82;
 /// Most headers fit in the first, and a large EXIF or colour profile in the second.
 const JPEG_HEADS: [u64; 2] = [32 * 1024, 256 * 1024];
@@ -56,12 +58,24 @@ pub fn measure(kind: ImageKind, mut file: impl Read + Seek) -> Option<Size> {
 
 /// Makes a JPEG that fits in a `LONG_EDGE` square, never larger than the original.
 pub fn render(kind: ImageKind, body: &[u8]) -> Option<Vec<u8>> {
+    render_within(MAX_PIXELS, kind, body)
+}
+
+/// Makes the thumbnail of a PDF from the JPEG that a browser drew of it, and its
+/// size. The input can be anything, so none of its bytes are kept.
+pub fn render_drawn(body: &[u8]) -> Option<(Vec<u8>, Size)> {
+    let body = render_within(MAX_DRAWN_PIXELS, ImageKind::Jpeg, body)?;
+    let size = measure(ImageKind::Jpeg, Cursor::new(&body))?;
+    Some((body, size))
+}
+
+fn render_within(max_pixels: u64, kind: ImageKind, body: &[u8]) -> Option<Vec<u8>> {
     without_panic(|| {
         let mut decoder = reader(kind, Cursor::new(body)).into_decoder().ok()?;
         let (width, height) = decoder.dimensions();
         // The memory limit alone would not do: decoders may not count their
         // own working memory, such as the coefficients of a progressive JPEG.
-        if (Size { width, height }).pixels() > MAX_PIXELS {
+        if (Size { width, height }).pixels() > max_pixels {
             return None;
         }
         let mut remaining = limits();
@@ -280,6 +294,27 @@ mod tests {
         body[29..33].copy_from_slice(&crc.to_be_bytes());
 
         assert_eq!(render(ImageKind::Png, &body), None);
+    }
+
+    #[test]
+    fn a_drawn_cover_is_made_anew_and_measured() {
+        let body = jpeg_with_orientation(&half_red(800, 600), 1);
+
+        let (made, size) = render_drawn(&body).unwrap();
+
+        assert_eq!((size.width, size.height), (800, 600));
+        assert_eq!(decoded(&made).dimensions(), (800, 600));
+        assert_ne!(made, body);
+        assert!(!made.windows(4).any(|part| part == b"Exif"));
+    }
+
+    #[test]
+    fn a_drawn_cover_must_be_a_jpeg_no_larger_than_a_thumbnail() {
+        let large = encoded(half_red(801, 800), ImageFormat::Jpeg);
+        let png = encoded(half_red(80, 60), ImageFormat::Png);
+        for body in [large.as_slice(), &png, b"%PDF-1.7", b""] {
+            assert_eq!(render_drawn(body), None);
+        }
     }
 
     #[test]

@@ -3,37 +3,69 @@ import { type Box, canvasScale } from "./layout.ts";
 import { type Renewable, Renewer } from "./renewal.ts";
 
 // Only what is used here, instead of the 860 KB of declarations of pdf.js.
-interface Viewport {
+export interface Viewport {
   width: number;
   height: number;
 }
-interface RenderTask {
+export interface RenderTask {
   promise: Promise<void>;
   cancel: () => void;
 }
-interface PdfPage {
+export interface PdfPage {
   getViewport: (options: { scale: number }) => Viewport;
   render: (options: { canvas: HTMLCanvasElement; viewport: Viewport }) => RenderTask;
   cleanup: () => boolean;
 }
-interface PdfDocument {
+export interface PdfDocument {
   numPages: number;
   getPage: (page: number) => Promise<PdfPage>;
 }
-interface PdfJs {
+export interface PdfJs {
   GlobalWorkerOptions: { workerSrc: string };
+  PDFWorker: new (options: { verbosity: number }) => PdfWorker;
+  PDFDataRangeTransport: new (length: number, initialData: null) => RangeTransport;
   getDocument: (options: Record<string, unknown>) => LoadingTask;
 }
-interface LoadingTask {
+export interface LoadingTask {
   promise: Promise<PdfDocument>;
   onProgress: ((progress: { loaded: number }) => void) | null;
   destroy: () => Promise<void>;
 }
+export interface PdfWorker {
+  promise: Promise<void>;
+  port: unknown;
+  destroy: () => void;
+}
+export interface RangeTransport {
+  requestDataRange: (begin: number, end: number) => void;
+  onDataRange: (begin: number, chunk: Uint8Array) => void;
+}
+
+const PDFJS = "/static/pdfjs/";
+
+/** What every document is opened with. */
+export const OPTIONS = {
+  // Only the parts of the file that the shown pages need.
+  disableAutoFetch: true,
+  disableStream: true,
+  cMapUrl: `${PDFJS}cmaps/`,
+  standardFontDataUrl: `${PDFJS}standard_fonts/`,
+  wasmUrl: `${PDFJS}wasm/`,
+  iccUrl: `${PDFJS}iccs/`,
+  // Errors only: warnings can quote the content of the file.
+  verbosity: 0,
+};
+
+export async function loadPdfJs(): Promise<PdfJs> {
+  const pdfjs = (await import(`${PDFJS}pdf.min.mjs`)) as PdfJs;
+  pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS}pdf.worker.min.mjs`;
+  return pdfjs;
+}
+
 interface OpenPdf extends Renewable {
   document: PdfDocument;
 }
 
-const PDFJS = "/static/pdfjs/";
 /** pdf.js never lets go of a part of the file it has read. */
 const BYTES_KEPT = 64 * 1024 * 1024;
 
@@ -55,22 +87,13 @@ function explain(error: unknown): PdfError {
 }
 
 async function openPdf(url: string): Promise<OpenPdf> {
-  const pdfjs = (await import(`${PDFJS}pdf.min.mjs`)) as PdfJs;
-  pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS}pdf.worker.min.mjs`;
+  const pdfjs = await loadPdfJs();
   const task = pdfjs.getDocument({
+    ...OPTIONS,
     url,
-    // Only the parts of the file that the shown pages need.
-    disableAutoFetch: true,
-    disableStream: true,
     // Keeps the browser cache out of it, which would let requests for the
     // same file through only one after another. pdf.js has no option for that.
     httpHeaders: { "If-Match": "*" },
-    cMapUrl: `${PDFJS}cmaps/`,
-    standardFontDataUrl: `${PDFJS}standard_fonts/`,
-    wasmUrl: `${PDFJS}wasm/`,
-    iccUrl: `${PDFJS}iccs/`,
-    // Errors only: warnings can quote the content of the file.
-    verbosity: 0,
   });
   let loaded = 0;
   task.onProgress = (progress) => {
@@ -193,7 +216,7 @@ class PdfPageView implements PageView {
 }
 
 /** Frees the pixels at once instead of when the canvas is collected. */
-function discard(canvas: HTMLCanvasElement | undefined): void {
+export function discard(canvas: HTMLCanvasElement | undefined): void {
   if (canvas) {
     canvas.width = 0;
     canvas.height = 0;
