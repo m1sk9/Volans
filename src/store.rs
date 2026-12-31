@@ -74,6 +74,8 @@ const COVERS: &str = "
     FROM works JOIN pages ON work_id = works.id AND number = 1
     WHERE missing_since IS NULL";
 
+const PDFS: &str = "FROM works WHERE kind = 'pdf' AND missing_since IS NULL";
+
 #[derive(Debug)]
 pub enum Error {
     Sqlite(rusqlite::Error),
@@ -109,6 +111,9 @@ pub struct Entry {
     pub page_count: Option<u32>,
     pub progress: Option<Progress>,
     pub cover: Option<Size>,
+    /// The version of a PDF that no browser has drawn a cover of yet. The
+    /// database does not know, so this is `None` until the library fills it in.
+    pub undrawn: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,6 +322,7 @@ impl Store {
                     updated_at,
                 }),
                 cover: size_from_row(row, 7)?.filter(can_be_shrunk),
+                undrawn: None,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -370,16 +376,25 @@ impl Store {
         Ok(wide)
     }
 
-    /// The path of a PDF relative to the library.
-    pub fn pdf(&self, id: &str) -> Result<Option<Vec<u8>>> {
+    /// The path of a PDF relative to the library, and the file as last scanned.
+    pub fn pdf(&self, id: &str) -> Result<Option<(Vec<u8>, Pdf)>> {
         Ok(self
             .connection
             .query_row(
-                "SELECT path FROM works WHERE id = ?1 AND kind = ?2 AND missing_since IS NULL",
-                params![id, PDF],
-                |row| row.get(0),
+                &format!("SELECT path, file_size, file_mtime_ns {PDFS} AND id = ?1"),
+                params![id],
+                |row| Ok((row.get(0)?, pdf_from_row(row, 1)?)),
             )
             .optional()?)
+    }
+
+    /// The IDs and files of the PDFs in the library.
+    pub fn pdfs(&self) -> Result<Vec<(String, Pdf)>> {
+        let mut statement = self
+            .connection
+            .prepare(&format!("SELECT id, file_size, file_mtime_ns {PDFS}"))?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, pdf_from_row(row, 1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn search_sources(&self) -> Result<Vec<search::Source>> {
@@ -629,6 +644,13 @@ fn page_from_row(row: &rusqlite::Row, first: usize) -> rusqlite::Result<Option<P
         kind,
         shape: size_from_row(row, first + 4)?,
     }))
+}
+
+fn pdf_from_row(row: &rusqlite::Row, first: usize) -> rusqlite::Result<Pdf> {
+    Ok(Pdf {
+        size: row.get(first)?,
+        mtime_ns: row.get(first + 1)?,
+    })
 }
 
 fn size_from_row(row: &rusqlite::Row, first: usize) -> rusqlite::Result<Option<Size>> {
@@ -937,7 +959,7 @@ mod tests {
             .unwrap();
         let id = id_at(&store, "a.pdf").unwrap();
         assert_eq!(store.details(&id).unwrap().unwrap().page_count, None);
-        assert_eq!(store.pdf(&id).unwrap(), Some(b"a.pdf".to_vec()));
+        assert_eq!(store.pdf(&id).unwrap().unwrap().0, b"a.pdf");
         assert_eq!(store.page(&id, 1).unwrap(), None);
 
         let change = Change {

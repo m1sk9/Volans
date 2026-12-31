@@ -13,6 +13,8 @@ pub const VERSION: u8 = 1;
 pub const LONG_EDGE: u32 = 800;
 /// Enough for an A3 sheet scanned at 600 dpi.
 pub const MAX_PIXELS: u64 = 80_000_000;
+/// For a cover drawn by a browser, which has no reason to send a larger one.
+const MAX_DRAWN_PIXELS: u64 = LONG_EDGE as u64 * LONG_EDGE as u64;
 const QUALITY: u8 = 82;
 /// Most headers fit in the first, and a large EXIF or colour profile in the second.
 const JPEG_HEADS: [u64; 2] = [32 * 1024, 256 * 1024];
@@ -56,19 +58,46 @@ pub fn measure(kind: ImageKind, mut file: impl Read + Seek) -> Option<Size> {
 
 /// Makes a JPEG that fits in a `LONG_EDGE` square, never larger than the original.
 pub fn render(kind: ImageKind, body: &[u8]) -> Option<Vec<u8>> {
+    render_within(MAX_PIXELS, kind, body, Profile::Kept)
+}
+
+/// Makes the thumbnail of a PDF from the JPEG that a browser drew of it, and its
+/// size. The input can be anything, so none of its bytes are kept.
+pub fn render_drawn(body: &[u8]) -> Option<(Vec<u8>, Size)> {
+    let body = render_within(MAX_DRAWN_PIXELS, ImageKind::Jpeg, body, Profile::Dropped)?;
+    let size = measure(ImageKind::Jpeg, Cursor::new(&body))?;
+    Some((body, size))
+}
+
+/// What happens to the colour profile of the original.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Kept,
+    Dropped,
+}
+
+fn render_within(
+    max_pixels: u64,
+    kind: ImageKind,
+    body: &[u8],
+    profile: Profile,
+) -> Option<Vec<u8>> {
     without_panic(|| {
         let mut decoder = reader(kind, Cursor::new(body)).into_decoder().ok()?;
         let (width, height) = decoder.dimensions();
         // The memory limit alone would not do: decoders may not count their
         // own working memory, such as the coefficients of a progressive JPEG.
-        if (Size { width, height }).pixels() > MAX_PIXELS {
+        if (Size { width, height }).pixels() > max_pixels {
             return None;
         }
         let mut remaining = limits();
         remaining.reserve(decoder.total_bytes()).ok()?;
         decoder.set_limits(remaining).ok()?;
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        let profile = decoder.icc_profile().ok().flatten();
+        let profile = match profile {
+            Profile::Kept => decoder.icc_profile().ok().flatten(),
+            Profile::Dropped => None,
+        };
         let mut image = shrink(DynamicImage::from_decoder(decoder).ok()?);
         image.apply_orientation(orientation);
         encode(&on_white(&image), profile).ok()
@@ -280,6 +309,41 @@ mod tests {
         body[29..33].copy_from_slice(&crc.to_be_bytes());
 
         assert_eq!(render(ImageKind::Png, &body), None);
+    }
+
+    #[test]
+    fn a_drawn_cover_is_made_anew_and_measured() {
+        let body = jpeg_with_orientation(&half_red(800, 600), 1);
+
+        let (made, size) = render_drawn(&body).unwrap();
+
+        assert_eq!((size.width, size.height), (800, 600));
+        assert_eq!(decoded(&made).dimensions(), (800, 600));
+        assert_ne!(made, body);
+        assert!(!made.windows(4).any(|part| part == b"Exif"));
+    }
+
+    #[test]
+    fn only_a_drawn_cover_loses_its_colour_profile() {
+        let mut profile = vec![0; 200];
+        profile[16..20].copy_from_slice(b"RGB ");
+        let mut body = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut body);
+        encoder.set_icc_profile(profile).unwrap();
+        encoder.encode_image(&half_red(80, 60)).unwrap();
+        let has_profile = |made: &[u8]| made.windows(11).any(|part| part == b"ICC_PROFILE");
+
+        assert!(has_profile(&render(ImageKind::Jpeg, &body).unwrap()));
+        assert!(!has_profile(&render_drawn(&body).unwrap().0));
+    }
+
+    #[test]
+    fn a_drawn_cover_must_be_a_jpeg_no_larger_than_a_thumbnail() {
+        let large = encoded(half_red(801, 800), ImageFormat::Jpeg);
+        let png = encoded(half_red(80, 60), ImageFormat::Png);
+        for body in [large.as_slice(), &png, b"%PDF-1.7", b""] {
+            assert_eq!(render_drawn(body), None);
+        }
     }
 
     #[test]

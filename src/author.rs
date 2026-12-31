@@ -124,6 +124,7 @@ mod tests {
             page_count: None,
             progress: None,
             cover: None,
+            undrawn: None,
         }
     }
 

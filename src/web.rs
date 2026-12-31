@@ -2,14 +2,15 @@ use crate::access::{self, Access, Source};
 use crate::assets::{self, Asset};
 use crate::author::{self, Author};
 use crate::cli::Options;
-use crate::library::{self, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
+use crate::library::{self, Drawn, Library, THUMBNAIL_SHARES, Thumbnail, unix_seconds};
 use crate::natural::display_name;
 use crate::scan::IssueReason;
 use crate::search;
 use crate::store::{Change, Entry, Update};
 use crate::thumb::Size;
 use askama::Template;
-use axum::extract::{MatchedPath, Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRequest, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -18,7 +19,7 @@ use axum::{Form, Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 use tower_http::services::ServeFile;
 
@@ -55,6 +56,13 @@ const SECURITY_HEADERS: [(HeaderName, HeaderValue); 5] = [
     ),
 ];
 
+/// A picture as large as a thumbnail takes a few hundred KB.
+const MAX_DRAWN_BYTES: usize = 1024 * 1024;
+/// How many covers sent by browsers are read and made at once.
+const DRAWN_AT_ONCE: usize = 2;
+/// For a slow connection, which must not keep the others waiting forever.
+const DRAWN_PATIENCE: Duration = Duration::from_secs(30);
+
 const HEALTH: &str = "/healthz";
 
 /// Who may use the app.
@@ -85,6 +93,8 @@ pub fn router(library: Arc<Library>, guard: Guard) -> Router {
 
 fn routes(library: Arc<Library>) -> Router {
     let shares = Arc::new(Semaphore::new(THUMBNAIL_SHARES as usize));
+    // Not the shares: a slow connection would keep the covers of images waiting.
+    let places = Arc::new(Semaphore::new(DRAWN_AT_ONCE));
     Router::new()
         .route("/", get(index))
         .route("/authors", get(authors))
@@ -97,7 +107,11 @@ fn routes(library: Arc<Library>) -> Router {
         .route("/api/works/{id}/file", get(pdf))
         .route(
             "/api/works/{id}/thumb",
-            get(move |library, id| thumb(library, id, shares)),
+            get(move |library, id| thumb(library, id, shares))
+                .post(move |library, id, drawing, request| {
+                    save_drawn(library, id, drawing, places, request)
+                })
+                .layer(DefaultBodyLimit::max(MAX_DRAWN_BYTES)),
         )
         .route("/api/works/{id}/progress", post(save))
         .route("/api/rescan", post(rescan))
@@ -199,6 +213,7 @@ impl IntoResponse for Failure {
         let message = match self.0 {
             StatusCode::NOT_FOUND => "Not found.",
             StatusCode::BAD_REQUEST => "Bad request.",
+            status if status.is_client_error() => "The request was refused.",
             _ => "Internal server error.",
         };
         (self.0, message).into_response()
@@ -241,6 +256,19 @@ fn shape(cover: Option<Size>) -> &'static str {
 /// A name in parts, each with whether it matches the search.
 type Marked = Vec<(String, bool)>;
 
+/// The PDFs a browser can draw a cover from, the first one first.
+struct Undrawn(String);
+
+impl Undrawn {
+    fn new<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Self {
+        let pdfs: Vec<_> = entries
+            .into_iter()
+            .filter_map(|entry| Some(format!("{}/{}", entry.id, entry.undrawn.as_ref()?)))
+            .collect();
+        Self(pdfs.join(" "))
+    }
+}
+
 /// The list a card is on, for the way back from the reader.
 enum Origin {
     Books,
@@ -259,6 +287,7 @@ struct Card {
     page_count: Option<u32>,
     page: Option<u32>,
     cover: Option<Size>,
+    undrawn: Undrawn,
     from: Origin,
 }
 
@@ -288,6 +317,7 @@ impl Card {
             page_count: entry.page_count,
             page: entry.progress.map(|progress| progress.page),
             cover: entry.cover,
+            undrawn: Undrawn::new([entry]),
             from,
         }
     }
@@ -372,6 +402,7 @@ struct AuthorCard {
     works: usize,
     /// The ID of a work, and the size of its cover.
     cover: Option<(String, Size)>,
+    undrawn: Undrawn,
 }
 
 impl AuthorCard {
@@ -384,6 +415,7 @@ impl AuthorCard {
                 .works
                 .iter()
                 .find_map(|work| Some((work.id.clone(), work.cover?))),
+            undrawn: Undrawn::new(&author.works),
         }
     }
 
@@ -472,7 +504,7 @@ async fn search(
     let terms = search::terms(&q);
     let (terms, hits, entries) = blocking(library.clone(), |library| {
         let hits = library.search(&terms)?;
-        Ok((terms, hits, library.store().entries()?))
+        Ok((terms, hits, library.entries()?))
     })
     .await?;
     let entries: HashMap<_, _> = entries
@@ -669,6 +701,50 @@ async fn thumb(
             Ok(([(header::CONTENT_TYPE, "image/jpeg")], body).into_response())
         }
         Thumbnail::Absent(_) | Thumbnail::Unavailable => Err(NOT_FOUND),
+    }
+}
+
+#[derive(Deserialize)]
+struct Drawing {
+    /// The version of the PDF that was drawn, as the list gave it.
+    version: String,
+    /// It cannot be drawn, and there is no picture.
+    #[serde(default)]
+    failed: bool,
+}
+
+async fn save_drawn(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<String>,
+    Query(Drawing { version, failed }): Query<Drawing>,
+    places: Arc<Semaphore>,
+    request: Request,
+) -> Result<StatusCode, Failure> {
+    let is_jpeg = text(request.headers(), &header::CONTENT_TYPE) == Some("image/jpeg");
+    if !failed && !is_jpeg {
+        return Err(Failure(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+    }
+    // Before the body is read, or any number of them could be in memory.
+    let place = places.acquire_owned().await.map_err(|_| INTERNAL)?;
+    let body = if failed {
+        None
+    } else {
+        let body = tokio::time::timeout(DRAWN_PATIENCE, Bytes::from_request(request, &()))
+            .await
+            .map_err(|_| Failure(StatusCode::REQUEST_TIMEOUT))?
+            .map_err(|rejection| Failure(rejection.status()))?;
+        Some(body)
+    };
+    let drawn = blocking(library, move |library| {
+        let _place = place;
+        library.save_drawn(&id, &version, body.as_deref())
+    })
+    .await?;
+    match drawn {
+        Drawn::Kept => Ok(StatusCode::NO_CONTENT),
+        Drawn::UnknownWork => Err(NOT_FOUND),
+        Drawn::Outdated => Err(Failure(StatusCode::CONFLICT)),
+        Drawn::Refused => Err(Failure(StatusCode::BAD_REQUEST)),
     }
 }
 

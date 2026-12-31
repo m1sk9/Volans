@@ -1,6 +1,7 @@
 // Not `@types/node`: the tests need no packages, and these few lines suffice.
 declare module "node:test" {
   export const mock: {
+    method<T extends object>(object: T, name: keyof T, replacement: unknown): void;
     timers: { enable(options: { apis: string[] }): void; tick(milliseconds: number): void };
   };
   export function test(name: string, body: () => void | Promise<void>): void;
@@ -14,6 +15,7 @@ declare module "node:assert/strict" {
 }
 declare module "node:fs" {
   export function readFileSync(path: string, encoding: "utf8"): string;
+  export function readFileSync(path: string): Uint8Array;
 }
 declare module "node:module" {
   export function stripTypeScriptTypes(code: string): string;

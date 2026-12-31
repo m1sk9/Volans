@@ -81,6 +81,12 @@ th { border: 0; color: var(--soft); font-weight: 400; }
 .sub { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1em; color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
 .paper { display: flex; flex-direction: column; justify-content: space-between; aspect-ratio: 210 / 297; padding: calc(var(--h) * .07); background: var(--paper); color: #26272a; }
 .paper b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; font-weight: 500; line-height: 1.55; overflow-wrap: anywhere; }
+/* A cover drawn while the list is open lies on the title card, which keeps its
+   box: a picture in its place can move the rows, in Firefox even one of the
+   same size. */
+.drawn { position: relative; }
+.drawn > * { visibility: hidden; }
+.drawn > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: visible; }
 .paper i { font-style: normal; font-size: 12px; color: #595b60; }
 /* A banner is bound by its width, and a strip gets room for its caption. */
 .is-banner .item { width: calc(var(--h) * 2.2); }
