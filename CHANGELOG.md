@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/m1sk9/Volans/compare/v0.4.0...v0.5.0) (2026-12-31)
+
+
+### Features
+
+* show the first page of PDFs as their cover ([#16](https://github.com/m1sk9/Volans/issues/16)) ([436a804](https://github.com/m1sk9/Volans/commit/436a804a13d5c96407738779b79cba1080f28567))
+
 ## [0.4.0](https://github.com/m1sk9/Volans/compare/v0.3.0...v0.4.0) (2026-12-29)
 
 
