@@ -75,6 +75,17 @@ function setWithHidden(checked: boolean): void {
   }
 }
 
+/**
+ * The hidden books are no longer asked for, so they go at once, with the number
+ * that counts them. The answer without them may be slow or never come, and the
+ * box may be emptied and typed in again before anything is asked.
+ */
+function exclude(): void {
+  setWithHidden(false);
+  results.hidden = true;
+  found.textContent = "";
+}
+
 /** What the page shows without a search. */
 function showLibrary(): void {
   clearTimeout(timer);
@@ -213,15 +224,14 @@ input.addEventListener("input", (event) => {
   }
   clearTimeout(timer);
   // Not with the delay: what is typed next may come before, as a new search.
-  if (!input.value.trim()) {
-    setWithHidden(false);
+  if (!input.value.trim() && withHidden?.checked) {
+    exclude();
   }
   timer = setTimeout(() => void ask(), DELAY);
 });
 withHidden?.addEventListener("change", () => {
-  // A slow answer must not keep the hidden books on the screen.
   if (!withHidden.checked) {
-    results.hidden = true;
+    exclude();
   }
   void ask();
 });
