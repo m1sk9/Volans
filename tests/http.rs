@@ -204,11 +204,27 @@ impl App {
         self.put(path, json!({"hidden": hidden})).await
     }
 
-    /// Returns what the answer says was changed.
+    /// Returns what the answer says of the state before.
     async fn put(&self, path: &str, change: Value) -> Value {
         let response = self.post(&format!("/api{path}/hidden"), change).await;
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&body(response).await).unwrap()
+    }
+
+    /// Returns to `hidden` what the request with the answer `before` did.
+    async fn take_back(&self, path: &str, hidden: bool, before: &Value) -> StatusCode {
+        let back = json!({"kept": before["kept"], "rule": before["rule"]});
+        let change = json!({"hidden": hidden, "back": back});
+        let response = self.post(&format!("/api{path}/hidden"), change).await;
+        response.status()
+    }
+
+    /// A book whose content differs from that of `add_book` by its `width`.
+    fn add_other_book(&self, path: &str, width: u32) {
+        let folder = self.root.path().join(path);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("1.png"), picture(width, 40)).unwrap();
+        self.rescan();
     }
 
     /// Everything the shown side says, one page after another.
@@ -1820,48 +1836,132 @@ async fn skipped_items_are_counted_on_their_own_side() {
 }
 
 #[tokio::test]
-async fn taking_back_a_hidden_author_keeps_the_book_hidden_before_it() {
+async fn taking_back_a_hidden_author_shows_a_book_found_since_and_keeps_one_hidden_before() {
     let app = App::new();
-    app.add_book("架空/海の本");
-    app.add_book("架空/山の本");
+    app.add_other_book("架空/海の本", 31);
+    app.add_other_book("架空/山の本", 32);
     let author = app.author("架空").await;
     let sea = app.hide("架空/海の本").await;
 
-    let changed = app.set_hidden(&author, true).await;
+    let before = app.set_hidden(&author, true).await;
     assert_eq!(
-        changed,
-        json!({"works": [app.id_at("架空/山の本")], "folder": true})
+        before,
+        json!({"changed": true, "kept": [sea], "rule": false})
     );
     let again = app.set_hidden(&author, true).await;
-    assert_eq!(again, json!({"works": [], "folder": false}));
-    app.put(&author, json!({"hidden": false, "back": changed}))
-        .await;
+    assert_eq!(
+        (&again["changed"], &again["rule"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(again["kept"].as_array().unwrap().len(), 2);
+    app.add_other_book("架空/川の本", 33);
+    assert!(!app.html("/").await.contains("の本"));
+    let status = app.take_back(&author, false, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 
     let shown = app.html("/").await;
-    assert!(shown.contains("山の本") && !shown.contains("海の本"));
-    assert!(app.html("/hidden").await.contains(&sea));
+    assert!(shown.contains("山の本") && shown.contains("川の本") && !shown.contains("海の本"));
+    let hidden = app.html("/hidden").await;
+    assert!(hidden.contains(&sea) && !hidden.contains("川の本"));
     assert!(app.library.store().hidden_folders().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn taking_back_a_shown_author_keeps_the_book_shown_before_it() {
+async fn taking_back_a_shown_author_hides_a_book_found_since_and_keeps_one_shown_before() {
     let app = App::new();
-    app.add_book("架空/海の本");
-    app.add_book("架空/山の本");
+    app.add_other_book("架空/海の本", 31);
+    app.add_other_book("架空/山の本", 32);
     let author = app.author("架空").await;
     app.set_hidden(&author, true).await;
     let sea = app.id_at("架空/海の本");
     let one = app.set_hidden(&format!("/works/{sea}"), false).await;
-    assert_eq!(one, json!({"works": [sea], "folder": false}));
+    assert_eq!(one, json!({"changed": true, "kept": [], "rule": false}));
 
-    let changed = app.set_hidden(&author, false).await;
-    app.put(&author, json!({"hidden": true, "back": changed}))
-        .await;
+    let before = app.set_hidden(&author, false).await;
+    assert_eq!(
+        before,
+        json!({"changed": true, "kept": [sea], "rule": true})
+    );
+    app.add_other_book("架空/川の本", 33);
+    assert!(app.html("/").await.contains("川の本"));
+    let status = app.take_back(&author, true, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 
     let shown = app.html("/").await;
-    assert!(shown.contains("海の本") && !shown.contains("山の本"));
+    assert!(shown.contains("海の本") && !shown.contains("山の本") && !shown.contains("川の本"));
     let folders = app.library.store().hidden_folders().unwrap();
     assert_eq!(folders, ["架空".as_bytes()]);
+}
+
+#[tokio::test]
+async fn taking_back_a_shown_book_hides_a_copy_found_since() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let sea = format!("/works/{}", app.hide("架空/海の本").await);
+
+    let before = app.set_hidden(&sea, false).await;
+    app.add_book("別の人/海の本の写し");
+    assert!(app.html("/").await.contains("海の本の写し"));
+    let status = app.take_back(&sea, true, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert!(!app.html("/").await.contains("海の本"));
+    assert!(app.html("/hidden").await.contains("海の本の写し"));
+}
+
+#[tokio::test]
+async fn taking_back_a_hidden_book_shows_a_copy_found_since() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let id = app.id_at("架空/海の本");
+    let sea = format!("/works/{id}");
+
+    let before = app.set_hidden(&sea, true).await;
+    assert_eq!(before, json!({"changed": true, "kept": [], "rule": false}));
+    app.add_book("別の人/海の本の写し");
+    assert!(!app.html("/").await.contains("海の本"));
+    let status = app.take_back(&sea, false, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let shown = app.html("/").await;
+    assert!(shown.contains("海の本の写し") && shown.contains(&id));
+    assert!(!app.html("/hidden").await.contains("海の本"));
+}
+
+#[tokio::test]
+async fn a_press_that_changes_nothing_says_so() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    let id = app.hide("架空/海の本").await;
+    app.set_hidden(&author, true).await;
+
+    let book = app.set_hidden(&format!("/works/{id}"), true).await;
+    assert_eq!(book, json!({"changed": false, "kept": [id], "rule": false}));
+    let whole = app.set_hidden(&author, true).await;
+    assert_eq!(whole, json!({"changed": false, "kept": [id], "rule": true}));
+}
+
+#[tokio::test]
+async fn a_book_that_is_missing_can_be_taken_back_and_a_renamed_author_cannot() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    let sea = format!("/works/{}", app.hide("架空/海の本").await);
+    let book = app.set_hidden(&sea, false).await;
+    let whole = app.set_hidden(&author, true).await;
+    app.take_back(&author, false, &whole).await;
+
+    fs::remove_dir_all(app.root.path().join("架空")).unwrap();
+    app.rescan();
+    let status = app.take_back(&sea, true, &book).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    app.add_book("改名/海の本");
+    assert!(app.html("/hidden").await.contains("海の本"));
+    assert!(!app.html("/").await.contains("海の本"));
+
+    let status = app.take_back(&author, true, &whole).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1872,17 +1972,22 @@ async fn taking_back_is_refused_for_unknown_books_and_rules_through_a_book() {
     for (path, body, status) in [
         (
             "/api/works/none/hidden".to_owned(),
-            json!({"hidden": true, "back": {"works": [id], "folder": false}}),
+            json!({"hidden": true, "back": {"kept": [id], "rule": false}}),
             StatusCode::NOT_FOUND,
         ),
         (
             format!("/api/works/{id}/hidden"),
-            json!({"hidden": true, "back": {"works": [id], "folder": true}}),
+            json!({"hidden": true, "back": {"kept": [], "rule": true}}),
             StatusCode::BAD_REQUEST,
         ),
         (
             format!("/api/works/{id}/hidden"),
-            json!({"hidden": true, "back": {"works": [id]}}),
+            json!({"hidden": true, "back": {"kept": []}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("/api/works/{id}/hidden"),
+            json!({"hidden": true, "back": {"changed": true, "kept": [], "rule": false}}),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
     ] {

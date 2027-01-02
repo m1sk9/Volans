@@ -125,7 +125,7 @@ curl --json '{"hidden": true}' http://127.0.0.1:4870/api/works/<id>/hidden
 curl --json '{"hidden": true}' http://127.0.0.1:4870/api/authors/<id>/hidden
 ```
 
-The answer names what the request changed, as `{"works": [...], "folder": true}`. Sent back as `back` with the state before, as in `{"hidden": false, "back": {...}}`, it undoes only that: a book that was hidden before its author was stays hidden.
+The answer tells how it was before, as `{"changed": true, "kept": [...], "rule": false}`: whether the request changed anything, the books it left as they were, and whether the author was hidden. With `kept` and `rule` sent back as `back` and the state before, as in `{"hidden": false, "back": {"kept": [...], "rule": false}}`, everything else returns to that state, and the answer is empty. A book that was hidden before its author was stays hidden, and a book found in between is shown with the others.
 
 ### Reading
 
