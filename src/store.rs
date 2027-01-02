@@ -750,12 +750,15 @@ fn show_originals(
     shown: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<String>> {
+    // Only the content of what is there: that of a missing work would show a
+    // hidden book of another author that has nothing to do with this one.
     ids(
         transaction,
         &format!(
             "UPDATE works SET hidden = 0
              WHERE hidden = 1 AND missing_since IS NOT NULL
-               AND fingerprint IN (SELECT fingerprint FROM works WHERE {shown})
+               AND fingerprint IN
+                   (SELECT fingerprint FROM works WHERE missing_since IS NULL AND {shown})
              RETURNING id"
         ),
         params,
@@ -1478,6 +1481,34 @@ mod tests {
             assert_eq!(folders(&store), [folder]);
             assert!(store.entries(Scope::Shown).unwrap().is_empty());
         }
+    }
+
+    fn hidden_paths(store: &Store) -> Vec<String> {
+        let mut statement = store
+            .connection
+            .prepare("SELECT path FROM works WHERE hidden = 1 ORDER BY path")
+            .unwrap();
+        let paths = statement
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .unwrap();
+        paths
+            .map(|path| String::from_utf8(path.unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn showing_an_author_leaves_a_hidden_book_elsewhere_with_the_content_of_a_missing_one() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/gone", 1), work("a/x", 2), work("c/s", 1)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        let elsewhere = id_at(&store, "c/s").unwrap();
+        store.set_hidden(&elsewhere, true).unwrap();
+        store.apply_scan(&scan(vec![work("a/x", 2)]), 2).unwrap();
+
+        store.set_folder_hidden(b"a", true).unwrap();
+        store.set_folder_hidden(b"a", false).unwrap();
+
+        assert_eq!(hidden_paths(&store), ["c/s"]);
     }
 
     #[test]
