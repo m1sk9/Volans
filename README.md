@@ -125,6 +125,8 @@ curl --json '{"hidden": true}' http://127.0.0.1:4870/api/works/<id>/hidden
 curl --json '{"hidden": true}' http://127.0.0.1:4870/api/authors/<id>/hidden
 ```
 
+The answer names what the request changed, as `{"works": [...], "folder": true}`. Sent back as `back` with the state before, as in `{"hidden": false, "back": {...}}`, it undoes only that: a book that was hidden before its author was stays hidden.
+
 ### Reading
 
 | Control                                                                    | Action                                              |

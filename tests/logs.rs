@@ -76,16 +76,8 @@ async fn the_log_has_neither_names_nor_ids_of_authors_nor_the_key() {
     }
 
     for (path, body, status) in [
-        (
-            format!("/api/works/{work}/hidden"),
-            HIDE,
-            StatusCode::NO_CONTENT,
-        ),
-        (
-            format!("/api/authors/{id}/hidden"),
-            HIDE,
-            StatusCode::NO_CONTENT,
-        ),
+        (format!("/api/works/{work}/hidden"), HIDE, StatusCode::OK),
+        (format!("/api/authors/{id}/hidden"), HIDE, StatusCode::OK),
         ("/hidden".to_owned(), "", StatusCode::OK),
         ("/hidden/authors".to_owned(), "", StatusCode::OK),
         (format!("/hidden/authors/{id}"), "", StatusCode::OK),
@@ -96,11 +88,7 @@ async fn the_log_has_neither_names_nor_ids_of_authors_nor_the_key() {
             HIDE,
             StatusCode::NOT_FOUND,
         ),
-        (
-            format!("/api/authors/{id}/hidden"),
-            SHOW,
-            StatusCode::NO_CONTENT,
-        ),
+        (format!("/api/authors/{id}/hidden"), SHOW, StatusCode::OK),
     ] {
         let method = if body.is_empty() { "GET" } else { "POST" };
         let request = Request::builder()
