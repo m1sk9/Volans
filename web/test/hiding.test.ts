@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Changes, authorOn, changedOf, labelOf, reportOf } from "../src/hiding.ts";
+import { Changes, Line, authorOn, changedOf, labelOf, reportOf } from "../src/hiding.ts";
 
 function browser() {
   const values = new Map<string, string>();
@@ -56,7 +56,7 @@ test("only the answer of a change that was made counts as done", () => {
     [404, "no longer"],
   ] as const) {
     const report = reportOf("Sea", true, status);
-    assert.equal(report.startsWith("Failed to hide.") && report.endsWith("“Sea”"), true);
+    assert.equal(report.startsWith("Failed to hide."), true);
     assert.equal(report.includes(reason), true);
   }
 });
@@ -66,6 +66,40 @@ test("the author of a book leads to the side where the book is", () => {
   assert.equal(authorOn("/hidden/authors/1", true), "/hidden/authors/1");
   assert.equal(authorOn("/hidden/authors/1", false), "/authors/1");
   assert.equal(authorOn("/authors/1", false), "/authors/1");
+});
+
+test("a failure does not name the book", () => {
+  for (const status of [0, 204, 302, 403, 404, 500]) {
+    assert.equal(reportOf("Sea", true, status).includes("Sea"), false);
+    assert.equal(reportOf("Sea", false, status).startsWith("Failed to show."), true);
+  }
+});
+
+test("jobs run one at a time, in the order they were added", async () => {
+  const line = new Line();
+  const events: string[] = [];
+  const job = (name: string, turns: number) => async () => {
+    events.push(`${name} starts`);
+    for (let turn = 0; turn < turns; turn += 1) {
+      await Promise.resolve();
+    }
+    events.push(`${name} ends`);
+    return name;
+  };
+  const results = [line.add(job("slow", 20)), line.add(job("fast", 0))];
+  assert.equal(line.isBusy, true);
+  assert.deepEqual(await Promise.all(results), ["slow", "fast"]);
+  assert.deepEqual(events, ["slow starts", "slow ends", "fast starts", "fast ends"]);
+  assert.equal(line.isBusy, false);
+});
+
+test("a job that fails does not hold up the next one", async () => {
+  const line = new Line();
+  const failed = line.add(() => Promise.reject(new Error("failed")));
+  const next = line.add(() => Promise.resolve("next"));
+  assert.equal(await failed.catch(() => "failed"), "failed");
+  assert.equal(await next, "next");
+  assert.equal(line.isBusy, false);
 });
 
 test("only an answer that names what was changed can be sent back", () => {

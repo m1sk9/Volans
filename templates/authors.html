@@ -2,7 +2,7 @@
 {% block heading %}{% if tab.side.is_hidden() %}Hidden authors{% else %}Authors{% endif %}{% endblock %}
 {% block help %}
   {%- if tab.side.is_hidden() %}Press the button on an author to show all of its books again, even those hidden one by one.
-  {%- else %}Press the button on an author to hide all of its books, and those added to its folder later. Taking it back shows every book of the author, even those hidden one by one before.
+  {%- else %}Press the button on an author to hide all of its books, and those added to its folder later.
   {%- endif %}
 {%- endblock %}
 {% block content %}

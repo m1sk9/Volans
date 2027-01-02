@@ -106,6 +106,13 @@ impl App {
         self.rescan();
     }
 
+    /// Where the page of an author that is not there sends the browser.
+    async fn leads_to(&self, path: &str) -> String {
+        let response = self.get(path).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{path}");
+        response.headers()["location"].to_str().unwrap().to_owned()
+    }
+
     async fn html(&self, path: &str) -> String {
         let response = self.get(path).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -380,10 +387,6 @@ async fn unknown_works_and_pages_are_not_found() {
     let id = app.id();
     for path in [
         "/works/none".to_owned(),
-        "/authors/none".to_owned(),
-        "/authors/..%2F..%2Fetc".to_owned(),
-        format!("/authors/{id}"),
-        format!("/authors/{}", percent_encoded(FOLDER)),
         "/api/works/none".to_owned(),
         "/api/works/none/pages/1".to_owned(),
         "/api/works/none/thumb".to_owned(),
@@ -403,6 +406,14 @@ async fn unknown_works_and_pages_are_not_found() {
     ] {
         let status = app.get(&path).await.status();
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    // The way back from an author that is gone; see `list_author`.
+    for path in [
+        format!("/authors/{id}"),
+        format!("/authors/{}", percent_encoded(FOLDER)),
+        "/authors/..%2F..%2Fetc".to_owned(),
+    ] {
+        assert_eq!(app.leads_to(&path).await, "/authors");
     }
 }
 
@@ -1099,7 +1110,7 @@ async fn the_url_of_an_author_outlives_a_restart_but_not_a_rename() {
     )
     .unwrap();
     app.rescan();
-    assert_eq!(app.get(&old).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.leads_to(&old).await, "/authors");
     let new = app.author("架空 2").await;
     assert_ne!(new, old);
     assert!(app.html(&new).await.contains("海の本"));
@@ -1551,13 +1562,21 @@ async fn an_author_whose_books_are_all_hidden_is_not_there() {
     let author = app.author("架空").await;
     app.hide("架空/海の本").await;
 
-    assert_eq!(app.get(&author).await.status(), StatusCode::NOT_FOUND);
+    // As for an author that was never there, so that nothing tells them apart.
+    for path in [author.as_str(), "/authors/none"] {
+        let gone = app.get(path).await;
+        assert_eq!(gone.status(), StatusCode::SEE_OTHER);
+        assert_eq!(gone.headers()["location"], "/authors");
+        assert!(text(gone).await.is_empty());
+    }
     assert!(!app.html("/authors").await.contains("架空"));
     let hidden = app.html("/hidden/authors").await;
     assert!(hidden.contains("架空") && hidden.contains(&format!("href=\"/hidden{author}\"")));
     let other = app.author("&#60;s&#62;&#38;book").await;
-    let other = app.get(&format!("/hidden{other}")).await;
-    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.leads_to(&format!("/hidden{other}")).await,
+        "/hidden/authors"
+    );
 }
 
 #[tokio::test]
@@ -1824,7 +1843,6 @@ async fn every_card_has_a_button_that_hides_or_shows_it() {
     let hidden = [(whole.clone(), true), (work(&sea), true)];
     let html = app.html(&format!("/hidden{page}")).await;
     assert_eq!(hide_buttons(&html), hidden);
-    assert!(html.contains("data-up=\"/hidden/authors\""));
     assert_eq!(hide_buttons(&app.html("/hidden").await), hidden[1..]);
     assert_eq!(
         hide_buttons(&app.html("/hidden/authors").await),
@@ -1832,6 +1850,11 @@ async fn every_card_has_a_button_that_hides_or_shows_it() {
     );
     assert!(hide_buttons(&app.html("/").await).contains(&shown[1]));
     assert_eq!(hide_buttons(&app.search("山").await), shown[1..]);
+    // A file that was found is a row of its book, which the row hides too.
+    let found = hide_buttons(&app.search("1.png").await);
+    assert!(found.contains(&shown[1]) && !found.iter().any(|(url, _)| *url == work(&sea)));
+    let found = app.search_at("/hidden/search", "1.png").await;
+    assert_eq!(hide_buttons(&found), hidden[1..]);
     for (url, hides) in [(&shown[1].0, true), (&whole, false)] {
         let response = app.post(url, json!({"hidden": hides})).await;
         assert_eq!(response.status(), StatusCode::OK);

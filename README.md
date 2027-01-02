@@ -47,7 +47,7 @@ A folder that directly contains images is one book, and so is a PDF file. Folder
 - Shows each author with the number of books and the first cover there is, in natural order
 - Collects the PDFs directly in the library under **No author**, at the end
 - Treats a topmost folder that directly contains images as an author too, with that book among the books of the author
-- Follows the names of the folders: after a rename and a rescan, the author has the new name and a new URL
+- Follows the names of the folders: after a rename and a rescan, the author has the new name and a new URL, and the old one leads to the list of authors
 - Opens an author from the name below a book too, and returns from a book to the author it was opened from
 
 The URL of an author has an ID instead of the name. The IDs are made with a random key, `authors.key` in the folder given to `--data`. If the key is deleted or damaged, Volans makes a new one at the next start, and only the URLs of authors change; if it cannot be read, Volans does not start.
@@ -118,7 +118,7 @@ A book that is renamed and changed at the same time becomes a different book, wh
 
 Hiding is for tidiness, not for protection: a hidden book still opens at its own address, for everybody who may use Volans.
 
-**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Taking back an author leaves the books that were hidden before it hidden. The books under **No author** can only be hidden one by one.
+**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. The rows of files that a search has found have the button of their book. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Taking back an author leaves the books that were hidden before it hidden, and taking back a shown author hides only what it had shown. Until **Done**, the buttons are all there is to press: books and authors do not open. If hiding or showing fails, **Done** keeps the list as it is, with the reason. The books under **No author** can only be hidden one by one.
 
 **Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
 

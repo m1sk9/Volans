@@ -1,10 +1,9 @@
 {% extends "list.html" %}
 {% block heading %}{% if tab.side.is_hidden() %}Hidden authors{% else %}Authors{% endif %}{% endblock %}
-{% block up %} data-up="{{ tab.side.authors() }}"{% endblock %}
 {% block help %}
   {%- if put.is_none() %}Press the button on a book to {% if tab.side.is_hidden() %}show it in the lists and the search again{% else %}hide it. It will only be under Hidden, and in searches that include hidden books{% endif %}.
   {%- else if tab.side.is_hidden() %}Show single books, or the whole author. That shows every book of the author, even those hidden one by one.
-  {%- else %}Hide single books, or the whole author with the books added to its folder later. Taking back the whole author shows every book, even those hidden one by one before.
+  {%- else %}Hide single books, or the whole author with the books added to its folder later.
   {%- endif %}
 {%- endblock %}
 {% block content %}
