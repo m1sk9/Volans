@@ -638,10 +638,15 @@ impl Store {
             return Ok(false);
         };
         if details.hidden != hidden {
-            self.connection.execute(
+            let transaction = self.connection.transaction()?;
+            transaction.execute(
                 "UPDATE works SET hidden = ?2 WHERE id = ?1",
                 params![id, hidden],
             )?;
+            if !hidden {
+                show_originals(&transaction, "id = ?1", params![id])?;
+            }
+            transaction.commit()?;
         }
         Ok(true)
     }
@@ -665,12 +670,15 @@ impl Store {
             },
             params![folder],
         )?;
+        const INSIDE: &str = "(substr(path, 1, length(?2)) = ?2 OR (path = ?1 AND kind <> 'pdf'))";
+        let inside = [folder, b"/"].concat();
         transaction.execute(
-            "UPDATE works SET hidden = ?3
-             WHERE hidden <> ?3
-               AND (substr(path, 1, length(?2)) = ?2 OR (path = ?1 AND kind <> 'pdf'))",
-            params![folder, [folder, b"/"].concat(), hidden],
+            &format!("UPDATE works SET hidden = ?3 WHERE hidden <> ?3 AND {INSIDE}"),
+            params![folder, inside, hidden],
         )?;
+        if !hidden {
+            show_originals(&transaction, INSIDE, params![folder, inside])?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -701,6 +709,24 @@ impl Store {
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// Shows the missing works with the content of those shown again. Nobody can
+/// reach them, and a hidden one would hide its copy at the next rename.
+fn show_originals(
+    transaction: &Transaction,
+    shown: &str,
+    params: impl rusqlite::Params,
+) -> Result<()> {
+    transaction.execute(
+        &format!(
+            "UPDATE works SET hidden = 0
+             WHERE hidden = 1 AND missing_since IS NOT NULL
+               AND fingerprint IN (SELECT fingerprint FROM works WHERE {shown})"
+        ),
+        params,
+    )?;
+    Ok(())
 }
 
 struct Row {
@@ -1666,6 +1692,61 @@ mod tests {
         assert_eq!(count(Scope::Shown), 2);
         assert_eq!(count(Scope::Hidden), 3);
         assert_eq!(count(Scope::All), 5);
+    }
+
+    #[test]
+    fn a_copy_shown_again_stays_shown_when_it_is_renamed() {
+        let (_data, mut store) = open();
+        let scans = [
+            vec![work("a/x", 1)],
+            vec![work("a/x", 1), work("b/x", 1)],
+            vec![work("b/x", 1)],
+        ];
+        for (at, works) in (1..).zip(scans) {
+            store.apply_scan(&scan(works), at).unwrap();
+            if at == 1 {
+                let id = id_at(&store, "a/x").unwrap();
+                store.set_hidden(&id, true).unwrap();
+            }
+        }
+        let id = id_at(&store, "b/x").unwrap();
+        store.set_hidden(&id, false).unwrap();
+        for path in ["b/y", "c/y"] {
+            store.apply_scan(&scan(vec![work(path, 1)]), 4).unwrap();
+            assert_eq!(paths(&store, Scope::Shown), [path]);
+        }
+    }
+
+    #[test]
+    fn a_copied_author_shown_again_stays_shown_when_it_is_renamed() {
+        let (_data, mut store) = open();
+        store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        let both = vec![work("a/x", 1), work("b/x", 1)];
+        store.apply_scan(&scan(both), 2).unwrap();
+        store.apply_scan(&scan(vec![work("b/x", 1)]), 3).unwrap();
+        store.set_folder_hidden(b"b", false).unwrap();
+        store.apply_scan(&scan(vec![work("c/x", 1)]), 4).unwrap();
+        assert_eq!(paths(&store, Scope::Shown), ["c/x"]);
+    }
+
+    #[test]
+    fn showing_a_copy_leaves_an_original_that_is_still_there_hidden() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("b/x", 1), work("c/other", 2)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        for folder in [b"a", b"b", b"c"] {
+            store.set_folder_hidden(folder, true).unwrap();
+        }
+        store
+            .apply_scan(&scan(vec![work("a/x", 1), work("b/x", 1)]), 2)
+            .unwrap();
+        let id = id_at(&store, "b/x").unwrap();
+        store.set_hidden(&id, false).unwrap();
+        assert_eq!(paths(&store, Scope::Shown), ["b/x"]);
+        let back = vec![work("a/x", 1), work("b/x", 1), work("c/other", 2)];
+        store.apply_scan(&scan(back), 3).unwrap();
+        assert_eq!(paths(&store, Scope::Shown), ["b/x"]);
     }
 
     #[test]
