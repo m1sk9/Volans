@@ -88,6 +88,11 @@ export function labelOf(isHidden: boolean, again: boolean, name = ""): string {
   return [isHidden ? "Show" : "Hide", name, again ? "again" : ""].filter(Boolean).join(" ");
 }
 
+/** The page of an author on the side where one of the books is. */
+export function authorOn(path: string, isHidden: boolean): string {
+  return (isHidden ? "/hidden" : "") + path.replace(/^\/hidden(?=\/)/, "");
+}
+
 /**
  * What to say after asking to hide or to show. The status is 0 without an answer.
  * Only what was done is named, at the end, where a long name cuts nothing off.

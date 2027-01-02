@@ -103,7 +103,7 @@ Searches the names of books, folders and files. Words separated by spaces must a
 
 ### Hidden Books
 
-A hidden book, or every book of a hidden author, is only under **Hidden**. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
+A hidden book, or every book of a hidden author, is only under **Hidden**, and in a search that includes hidden books. It is left out of the books, the authors and their numbers of books, **Continue reading**, all other searches, and the list of files that could not be added.
 
 - Keeps a book hidden when it is renamed, moved, changed or away for a while
 - Hides a copy of a hidden book too, as it may be on the way to another folder; show the copy to have it in the lists. The same goes for a book with the same content that was already there, once it is renamed or moved
@@ -121,6 +121,12 @@ Hiding is for tidiness, not for protection: a hidden book still opens at its own
 **Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. The rows of files that a search has found have the button of their book. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Everything then returns to how it was before: taking back an author leaves the books that were hidden before it hidden, taking back a shown author leaves those that were shown before it shown, and a book that was found in the meantime goes with the others. After a book and its author were both pressed, only the later press can be taken back; the other button then hides or shows as usual. Until **Done**, the buttons are all there is to press: books and authors do not open. If hiding or showing fails, **Done** keeps the list as it is, with the reason. The books under **No author** can only be hidden one by one.
 
 **Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
+
+**Include hidden books**, above the results of a search, looks among the hidden books too and marks those it finds with **Hidden**. It is there whether or not anything is hidden, but not under **Hidden**, where a search finds only hidden books. In **Hide…**, the books in these results stay, and only the mark comes and goes.
+
+- Is off at first, and stays as it is while you change the words, when you return from a book or an author to the results, and when you rescan or press **Done**
+- Goes off when the search ends, with `Esc`, an empty box or another list, and when you reload the page, also to sign in again
+- Comes back with the results of a book: after you took it off, going forward to a book that was opened with it and returning from there shows those results again, with the hidden books and the box checked
 
 A list that is open elsewhere shows the change once it is loaded again. Going back in the same browser always loads it again.
 

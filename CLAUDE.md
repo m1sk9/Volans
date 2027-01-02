@@ -47,7 +47,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - Never loosen the CSP. No inline scripts or styles (including `style` attributes), external CDNs, fonts or analytics. The only exception is `'wasm-unsafe-eval'` on the response of the pdf.js worker.
 - Never listen on anything but 127.0.0.1 with `--no-auth`.
 - With Access configured, only `/healthz` may skip verification. Never log JWTs or email addresses.
-- Never let a hidden book, its author or its files show outside `/hidden`, not even in a number, except when it is opened by its own address.
+- Never let a hidden book, its author or its files show outside `/hidden`, not even in a number, except when it is opened by its own address, in a search that asks for hidden books, and in the answers to requests that hide or show, which name IDs.
 - Never write to SQLite when nothing has changed.
 - Never store a cover sent by a browser as it is. Check its size before decoding, encode it again, and accept it only for the version of the PDF it was drawn from.
 - Never record a failure of the network, the sign-in or one browser as a PDF that cannot be drawn. The only exception is a file of pdf.js that was missing for a moment: pdf.js does not say so, and the PDF is left alone in that tab.

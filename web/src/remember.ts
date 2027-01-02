@@ -12,6 +12,8 @@ export interface Search {
   /** The page it was made on. */
   path: string;
   query: string;
+  /** Whether it looked for hidden books too. */
+  hidden: boolean;
   scroll: number;
   /** The link of the book in the result used last, even if its author was opened. */
   chosen: string | null;
@@ -43,12 +45,18 @@ function isSearch(value: unknown): value is Search {
     LIST.test(search.path) &&
     typeof search.query === "string" &&
     search.query.trim() !== "" &&
+    typeof search.hidden === "boolean" &&
     typeof search.scroll === "number" &&
     (search.chosen === null || typeof search.chosen === "string") &&
     (search.followed === null || typeof search.followed === "string") &&
     (search.place === null || isPlace(search.place)) &&
     (search.before === null || isPlace(search.before))
   );
+}
+
+/** A search kept by a version that knew no hidden books did not look for them. */
+function withHidden(value: unknown): unknown {
+  return typeof value === "object" && value !== null ? { hidden: false, ...value } : value;
 }
 
 /**
@@ -107,7 +115,7 @@ export class SearchMemory {
     try {
       const stored = JSON.parse(this.#open().getItem(KEY) ?? "null") as Partial<Stored> | null;
       return {
-        searches: Array.isArray(stored?.searches) ? stored.searches.filter(isSearch) : [],
+        searches: Array.isArray(stored?.searches) ? stored.searches.map(withHidden).filter(isSearch) : [],
         next: typeof stored?.next === "string" ? stored.next : null,
       };
     } catch {

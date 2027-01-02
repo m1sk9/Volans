@@ -58,9 +58,12 @@ export class SearchTrail {
     const onList = !isNew && this.#isOnList();
     const search = isNew ? next : this.#memory.load(id);
     if (search?.path === this.#path) {
-      this.#current = search;
+      // Somebody who loads the page again starts over without hidden books.
+      const isOver = type === "reload" && next?.id !== search.id;
+      this.#current = isOver ? { ...search, hidden: false } : search;
+      this.#memory.save(this.#current);
       this.#mark(search, onList);
-      return search;
+      return this.#current;
     }
     // Not on the way between results and what was opened from them.
     if (id === null && !this.#memory.leadingTo(this.#path)) {
@@ -74,13 +77,14 @@ export class SearchTrail {
    * Starts to ask for the results of new words, or again for those of `again`.
    * `before` is where the list is, unless another search is already there.
    */
-  ask(query: string, again?: Search, before: Place | null = null): Asking {
+  ask(query: string, again?: Search, before: Place | null = null, hidden = false): Asking {
     this.stop();
     this.#asking = new AbortController();
     const search = again ?? {
       id: newId(),
       path: this.#path,
       query,
+      hidden,
       scroll: 0,
       chosen: null,
       followed: null,
@@ -173,6 +177,26 @@ export class SearchTrail {
   comeBack(): void {
     if (this.#current) {
       this.#memory.returnTo(this.#current.id);
+    }
+  }
+
+  /**
+   * The next page is this one after a sign-in. Whoever loads the page for it
+   * starts over without hidden books, as with any page loaded by hand.
+   */
+  comeBackAnew(): void {
+    if (this.#current) {
+      this.#current = { ...this.#current, hidden: false };
+      this.#memory.save(this.#current);
+      this.#memory.returnTo(this.#current.id);
+    }
+  }
+
+  /** The page is about to load itself again, which is not for somebody to start over. */
+  reload(): void {
+    const id = this.#stateId();
+    if (id !== null) {
+      this.#memory.returnTo(id);
     }
   }
 

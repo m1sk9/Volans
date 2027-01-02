@@ -2,7 +2,7 @@
 {% block heading %}{% if tab.side.is_hidden() %}Hidden books{% else %}Books{% endif %}{% endblock %}
 {% block help %}
   {%- if tab.side.is_hidden() %}Press the button on a book to show it in the lists and the search again.
-  {%- else %}Press the button on a book to hide it. It will only be under Hidden, and not in the lists or the search.
+  {%- else %}Press the button on a book to hide it. It will only be under Hidden, and in searches that include hidden books.
   {%- endif %}
 {%- endblock %}
 {% block content %}

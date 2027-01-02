@@ -56,6 +56,7 @@
   <main>
     <h1 class="vh">{% block heading %}{% endblock %}</h1>
     <p class="vh" id="found" role="status"></p>
+    {% if !tab.side.is_hidden() %}<label class="include" id="include" hidden><input type="checkbox" id="with-hidden" autocomplete="off">Include hidden books</label>{% endif %}
     <div id="results" hidden></div>
     <div id="library">
     {% block content %}{% endblock %}

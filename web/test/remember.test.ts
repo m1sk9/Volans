@@ -22,6 +22,7 @@ const SEARCH: Search = {
   id: ID,
   path: "/",
   query: "made up",
+  hidden: false,
   scroll: 120,
   chosen: `/works/a?search=${ID}`,
   followed: null,
@@ -122,4 +123,14 @@ test("anything but a search made on a list is ignored", () => {
     assert.equal(memory.load(ID), null);
     assert.equal(memory.takeNext(), null);
   }
+});
+
+test("a search kept before hidden books could be included is one without them", () => {
+  const { values, memory } = tab();
+  const { hidden: _, ...old } = SEARCH;
+  values.set("volans.searches", JSON.stringify({ searches: [old, null, "wave"], next: ID }));
+  assert.deepEqual(memory.load(ID), SEARCH);
+  assert.deepEqual(memory.takeNext(), SEARCH);
+  memory.save({ ...SEARCH, hidden: true });
+  assert.equal(memory.load(ID)?.hidden, true);
 });

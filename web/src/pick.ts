@@ -1,4 +1,15 @@
-import { type Before, Changes, Line, backOf, beforeOf, bookOf, canOutlive, labelOf, reportOf } from "./hiding.ts";
+import {
+  type Before,
+  Changes,
+  Line,
+  authorOn,
+  backOf,
+  beforeOf,
+  bookOf,
+  canOutlive,
+  labelOf,
+  reportOf,
+} from "./hiding.ts";
 
 const FOCUS = "volans.picked";
 const PATIENCE = 15_000;
@@ -59,6 +70,20 @@ function buttonsFor(url: string): HTMLElement[] {
   return buttons.filter((button) => button.dataset["put"] === url);
 }
 
+/** Returns whether the list will no longer have the card. */
+function change(card: Element, isHidden: boolean): boolean {
+  const tags = card.querySelectorAll<HTMLElement>(".tag");
+  for (const tag of tags) {
+    tag.hidden = !isHidden;
+  }
+  if (tags.length > 0) {
+    const author = card.querySelector<HTMLAnchorElement>(".by");
+    author?.setAttribute("href", authorOn(author.pathname, isHidden));
+    return false;
+  }
+  return card.classList.toggle("away");
+}
+
 function setHidden(button: HTMLElement, isHidden: boolean): void {
   if (button.hasAttribute("data-hidden") === isHidden) {
     return;
@@ -74,7 +99,7 @@ function setHidden(button: HTMLElement, isHidden: boolean): void {
     return;
   }
   const card = button.closest(".work, .files li");
-  const isAway = card?.classList.toggle("away") ?? false;
+  const isAway = card ? change(card, isHidden) : false;
   button.setAttribute("aria-label", labelOf(isHidden, isAway, button.dataset["name"]));
   button.title = labelOf(isHidden, isAway);
 }
