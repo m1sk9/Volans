@@ -22,6 +22,7 @@
         <span class="name"><a class="open" href="/works/{{ file.work.id }}{{ file.work.from() }}#page={{ file.page }}">{% let name = &file.name %}{% include "marked.html" %}</a></span>
         <span class="sub"><span>{% let name = &file.work.name %}{% include "marked.html" %}</span>{% let work = &file.work %}{% include "folder.html" %}<span>Page {{ file.page }}</span></span>
       </span>
+      {% let put = file.work.put() %}{% let called = &file.work.title %}{% let away = file.work.hidden %}{% include "put.html" %}
     </div></li>
     {% endfor %}
   </ul>

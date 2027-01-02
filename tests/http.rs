@@ -1841,6 +1841,11 @@ async fn every_card_has_a_button_that_hides_or_shows_it() {
     );
     assert!(hide_buttons(&app.html("/").await).contains(&shown[1]));
     assert_eq!(hide_buttons(&app.search("山").await), shown[1..]);
+    // A file that was found is a row of its book, which the row hides too.
+    let found = hide_buttons(&app.search("1.png").await);
+    assert!(found.contains(&shown[1]) && !found.iter().any(|(url, _)| *url == work(&sea)));
+    let found = app.search_at("/hidden/search", "1.png").await;
+    assert_eq!(hide_buttons(&found), hidden[1..]);
     for (url, hides) in [(&shown[1].0, true), (&whole, false)] {
         let response = app.post(url, json!({"hidden": hides})).await;
         assert_eq!(response.status(), StatusCode::OK);
