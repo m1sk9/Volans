@@ -24,6 +24,7 @@ docker pull ghcr.io/m1sk9/volans:v0.1.0
 - **Remembers Your Place**: Volans keeps your reading position, even after a folder or a PDF is renamed or moved.
 - **Authors**: Volans lists your books by author, taken from the topmost folders of your library.
 - **Search**: Volans finds books and pages by the names of books, folders and files.
+- **Hidden Books**: Volans keeps the books and authors you hide out of the lists and the search.
 - **Read-Only Library**: Volans never writes to your library. Everything it stores goes to a separate folder.
 - **Cloudflare Access**: Volans can sit behind Cloudflare Access, and verifies that each request came through it.
 - **Lightweight**: Volans is a single Rust binary with its pages built in, and its image is based on [distroless](https://github.com/GoogleContainerTools/distroless).
@@ -99,6 +100,27 @@ Searches the names of books, folders and files. Words separated by spaces must a
 | ----- | ---------------------- |
 | `/`   | Move to the search box |
 | `Esc` | Leave the search       |
+
+### Hidden Books
+
+A hidden book, or every book of a hidden author, is only at `/hidden`. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
+
+- Keeps a book hidden when it is renamed, moved, changed or away for a while
+- Hides the books added or moved to the folder of a hidden author later, from the scan that finds them
+- Shows a single book of a hidden author again when you ask for it, and keeps it shown until it leaves the folder or is away for a while
+- Shows all books of an author when the author is shown again, even those hidden one by one before
+- Follows a hidden author to the new name of the folder, if all of its books went there and no shown books are in it; otherwise the books stay hidden, but those added later are shown
+
+A book that is renamed and changed at the same time becomes a different book, which is shown unless its author is hidden.
+
+Hiding is for tidiness, not for protection: a hidden book still opens at its own address, for everybody who may use Volans.
+
+There are no buttons for it yet. Books and authors are hidden with a request that has the ID from their address, and shown again with `false`:
+
+```shell
+curl --json '{"hidden": true}' http://127.0.0.1:4870/api/works/<id>/hidden
+curl --json '{"hidden": true}' http://127.0.0.1:4870/api/authors/<id>/hidden
+```
 
 ### Reading
 
@@ -264,6 +286,12 @@ Open <http://127.0.0.1:4870>, and press Ctrl+C to stop. `make-sample` creates sa
 ```shell
 scripts/install-typescript.sh <new folder>
 ```
+
+### Updating
+
+An update may change the database in the folder given to `--data`, and older versions refuse to start with it. To be able to go back, stop Volans and copy the whole folder before you update. Going back to the copy also brings back the reading positions and the hidden books of that time.
+
+The version that adds hidden books changes the database; 0.5.0 and earlier cannot open it.
 
 ## Configuration
 
