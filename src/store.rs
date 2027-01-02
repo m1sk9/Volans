@@ -588,7 +588,8 @@ impl Store {
         self.within(scope, issues(&self.connection)?, |issue| {
             // These are also reported for whole folders and PDFs.
             let may_be_work =
-                matches!(issue.reason, IssueReason::Unreadable | IssueReason::TooDeep);
+                matches!(issue.reason, IssueReason::Unreadable | IssueReason::TooDeep)
+                    || issue.path.to_ascii_lowercase().ends_with(b".pdf");
             (&issue.path, may_be_work)
         })
     }
@@ -1665,5 +1666,27 @@ mod tests {
         assert_eq!(count(Scope::Shown), 2);
         assert_eq!(count(Scope::Hidden), 3);
         assert_eq!(count(Scope::All), 5);
+    }
+
+    #[test]
+    fn a_broken_pdf_added_to_a_hidden_author_is_not_named_beside_a_shown_book() {
+        let (_data, mut store) = open();
+        store.apply_scan(&scan(vec![work("a", 1)]), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        let id = id_at(&store, "a").unwrap();
+        store.set_hidden(&id, false).unwrap();
+        let reasons = [IssueReason::Empty, IssueReason::UnsupportedFormat];
+        for (name, reason) in ["a/new.pdf", "a/new.PDF"].into_iter().zip(reasons) {
+            let found = Scan {
+                issues: vec![Issue {
+                    path: name.into(),
+                    reason,
+                }],
+                ..scan(vec![work("a", 1)])
+            };
+            store.apply_scan(&found, 2).unwrap();
+            assert!(store.issues(Scope::Shown).unwrap().is_empty());
+            assert_eq!(store.issues(Scope::Hidden).unwrap().len(), 1);
+        }
     }
 }
