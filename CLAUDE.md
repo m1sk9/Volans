@@ -18,6 +18,9 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `src/assets.rs`: the embedded files of the pages. `build.rs` compiles `web/src/` with `tsc` and lists the files of pdf.js
 - `web/src/list.ts`: the list. It must run before the first paint, so `<head>` loads it as a classic script, not as a module
 - `web/src/search.ts`: the search box. The server renders the results as HTML
+- `web/src/confirm.ts`: asks before the tab for hidden books opens
+- `web/src/pick.ts`: the mode of a list that hides and shows books and authors
+- `web/src/hiding.ts`: the words of that mode, the line its requests wait in, and whether a list that the browser kept is out of date. Does not touch the DOM
 - `web/src/remember.ts`: the searches a tab can return to, shared by the list and the reader. Does not touch the DOM
 - `web/src/trail.ts`: decides which search a list shows as the tab moves through its history. Does not touch the DOM
 - `web/src/place.ts`: the places of lists and results to return to, shared by the list and the reader, and where a card goes then. Does not touch the DOM

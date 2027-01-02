@@ -65,7 +65,7 @@ async fn the_log_has_neither_names_nor_ids_of_authors_nor_the_key() {
         ("/authors".to_owned(), StatusCode::OK),
         (format!("/authors/{id}"), StatusCode::OK),
         (format!("/works/{work}?author={id}"), StatusCode::OK),
-        ("/authors/Madeup".to_owned(), StatusCode::NOT_FOUND),
+        ("/authors/Madeup".to_owned(), StatusCode::SEE_OTHER),
     ] {
         let request = Request::get(path)
             .header(header::HOST, "127.0.0.1:4870")

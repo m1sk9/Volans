@@ -47,7 +47,7 @@ A folder that directly contains images is one book, and so is a PDF file. Folder
 - Shows each author with the number of books and the first cover there is, in natural order
 - Collects the PDFs directly in the library under **No author**, at the end
 - Treats a topmost folder that directly contains images as an author too, with that book among the books of the author
-- Follows the names of the folders: after a rename and a rescan, the author has the new name and a new URL
+- Follows the names of the folders: after a rename and a rescan, the author has the new name and a new URL, and the old one leads to the list of authors
 - Opens an author from the name below a book too, and returns from a book to the author it was opened from
 
 The URL of an author has an ID instead of the name. The IDs are made with a random key, `authors.key` in the folder given to `--data`. If the key is deleted or damaged, Volans makes a new one at the next start, and only the URLs of authors change; if it cannot be read, Volans does not start.
@@ -103,7 +103,7 @@ Searches the names of books, folders and files. Words separated by spaces must a
 
 ### Hidden Books
 
-A hidden book, or every book of a hidden author, is only at `/hidden`. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
+A hidden book, or every book of a hidden author, is only under **Hidden**. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
 
 - Keeps a book hidden when it is renamed, moved, changed or away for a while
 - Hides a copy of a hidden book too, as it may be on the way to another folder; show the copy to have it in the lists. The same goes for a book with the same content that was already there, once it is renamed or moved
@@ -118,14 +118,11 @@ A book that is renamed and changed at the same time becomes a different book, wh
 
 Hiding is for tidiness, not for protection: a hidden book still opens at its own address, for everybody who may use Volans.
 
-There are no buttons for it yet. Books and authors are hidden with a request that has the ID from their address, and shown again with `false`:
+**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. The rows of files that a search has found have the button of their book. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Everything then returns to how it was before: taking back an author leaves the books that were hidden before it hidden, taking back a shown author leaves those that were shown before it shown, and a book that was found in the meantime goes with the others. After a book and its author were both pressed, only the later press can be taken back; the other button then hides or shows as usual. Until **Done**, the buttons are all there is to press: books and authors do not open. If hiding or showing fails, **Done** keeps the list as it is, with the reason. The books under **No author** can only be hidden one by one.
 
-```shell
-curl --json '{"hidden": true}' http://127.0.0.1:4870/api/works/<id>/hidden
-curl --json '{"hidden": true}' http://127.0.0.1:4870/api/authors/<id>/hidden
-```
+**Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
 
-The answer tells how it was before, as `{"changed": true, "kept": [...], "rule": false}`: whether the request changed anything, the books it left as they were, and whether the author was hidden. With `kept` and `rule` sent back as `back` and the state before, as in `{"hidden": false, "back": {"kept": [...], "rule": false}}`, everything else returns to that state, and the answer is empty. A book that was hidden before its author was stays hidden, and a book found in between is shown with the others.
+A list that is open elsewhere shows the change once it is loaded again. Going back in the same browser always loads it again.
 
 ### Reading
 

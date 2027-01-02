@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/list.js"></script>
   <script type="module" src="/static/search.js"></script>
+  <script type="module" src="/static/confirm.js"></script>
+  <script type="module" src="/static/pick.js"></script>
   <script type="module" src="/static/top.js"></script>
   <script type="module" src="/static/covers.js"></script>
 </head>
@@ -30,10 +32,27 @@
       </form>
     </div>
   </header>
-  <nav class="tabs" aria-label="Views">
-    <a href="{{ tab.side.books() }}"{% if tab.is_books() %} aria-current="page"{% endif %}>{% if tab.side.is_hidden() %}Hidden books{% else %}Books{% endif %}</a>
-    <a href="{{ tab.side.authors() }}"{% if tab.is_authors() %} aria-current="page"{% else if !tab.is_books() %} aria-current="true"{% endif %}>{% if tab.side.is_hidden() %}Hidden authors{% else %}Authors{% endif %}</a>
+  <div class="tabs">
+    <nav aria-label="Views">
+      <a href="/"{% if !tab.side.is_hidden() && tab.is_books() %} aria-current="page"{% endif %}>Books</a>
+      <a href="/authors"{% if !tab.side.is_hidden() && !tab.is_books() %} aria-current="{% if tab.is_authors() %}page{% else %}true{% endif %}"{% endif %}>Authors</a>
+      <a href="/hidden"{% if tab.side.is_hidden() %} aria-current="{% if tab.is_books() %}page{% else %}true{% endif %}"{% else %} id="to-hidden"{% endif %}>Hidden</a>
+    </nav>
+    <button type="button" class="mode" id="mode" aria-describedby="help" data-start="{% if tab.side.is_hidden() %}Show…{% else %}Hide…{% endif %}">{% if tab.side.is_hidden() %}Show…{% else %}Hide…{% endif %}</button>
+  </div>
+  {% if tab.side.is_hidden() %}
+  <nav class="inner" aria-label="Hidden">
+    <a href="/hidden"{% if tab.is_books() %} aria-current="page"{% endif %}>Hidden books</a>
+    <a href="/hidden/authors"{% if !tab.is_books() %} aria-current="{% if tab.is_authors() %}page{% else %}true{% endif %}"{% endif %}>Hidden authors</a>
   </nav>
+  {% else %}
+  <dialog class="ask" id="ask" aria-labelledby="ask-title" aria-describedby="ask-text"><div>
+    <h2 id="ask-title">Open hidden books?</h2>
+    <p id="ask-text">The books you have hidden will be shown on this screen.</p>
+    <p class="answers"><button type="button" id="ask-cancel" autofocus>Cancel</button><a id="ask-open" href="/hidden" tabindex="0">Open</a></p>
+  </div></dialog>
+  {% endif %}
+  <p class="notice" id="help" hidden>{% block help %}{% endblock %}</p>
   <main>
     <h1 class="vh">{% block heading %}{% endblock %}</h1>
     <p class="vh" id="found" role="status"></p>
@@ -42,6 +61,7 @@
     {% block content %}{% endblock %}
     </div>
   </main>
+  <p class="told" id="told" role="status"></p>
   <button type="button" class="to-top" id="to-top" aria-label="Back to top" title="Back to top" hidden><svg class="icon" aria-hidden="true"><use href="#i-top"/></svg></button>
 </div>
 </body>

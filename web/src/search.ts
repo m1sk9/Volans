@@ -1,5 +1,6 @@
 import { ListBefore } from "./before.ts";
 import { comeBack, isOwnScroll, placeOf, placeOfList } from "./comeback.ts";
+import { Changes } from "./hiding.ts";
 import { type Place, PlaceMemory, wasLeft } from "./place.ts";
 import { type Search, SearchMemory } from "./remember.ts";
 import { SearchTrail } from "./trail.ts";
@@ -26,6 +27,7 @@ let asked: string | null = "";
 
 const trail = new SearchTrail(new SearchMemory(() => sessionStorage), history, location.pathname);
 const places = new PlaceMemory(() => sessionStorage);
+const changes = new Changes(() => localStorage);
 let settled = false;
 let rescanning = false;
 let leaving = false;
@@ -207,6 +209,10 @@ form.addEventListener("submit", (event) => {
   void ask();
 });
 document.addEventListener("keydown", (event) => {
+  // The keys belong to the question on top of the list.
+  if (document.querySelector("dialog[open]")) {
+    return;
+  }
   // Safari ends a composition before the key that ended it, which then has only
   // this code to tell it from others.
   const isComposing = event.isComposing || event.keyCode === 229;
@@ -313,7 +319,24 @@ window.addEventListener("pagehide", () => {
     trail.comeBack();
   }
 });
+document.addEventListener("volans:renew", () => {
+  const place = look();
+  const state = place && places.leave(place);
+  if (state) {
+    history.replaceState(state, "");
+    history.scrollRestoration = "manual";
+  }
+  leaving = true;
+  // The page of an author that is gone with its last book leads to the authors.
+  location.reload();
+});
 window.addEventListener("pageshow", (event) => {
+  if (event.persisted && changes.isStale()) {
+    // Not even until the new page is there: what was hidden since is on it.
+    document.documentElement.classList.add("stale");
+    location.reload();
+    return;
+  }
   // Kept by the browser as it was: the library may have changed since.
   if (event.persisted && (trail.current || wasLeft(history.state))) {
     location.reload();

@@ -352,6 +352,7 @@ struct Card {
     page: Option<u32>,
     cover: Option<Size>,
     undrawn: Undrawn,
+    hidden: bool,
     from: Origin,
 }
 
@@ -385,6 +386,7 @@ impl Card {
             page: entry.progress.map(|progress| progress.page),
             cover: entry.cover,
             undrawn: Undrawn::new([entry]),
+            hidden: entry.hidden,
             from,
         }
     }
@@ -398,6 +400,11 @@ impl Card {
             Origin::Books => String::new(),
             Origin::Author(id) => format!("?author={id}"),
         }
+    }
+
+    /// Where to hide the book or to show it again.
+    fn put(&self) -> String {
+        format!("/api/works/{}/hidden", self.id)
     }
 
     fn finished(&self) -> bool {
@@ -494,6 +501,7 @@ struct AuthorCard {
     id: String,
     name: String,
     works: usize,
+    put: Option<String>,
     /// The ID of a work, and the size of its cover.
     cover: Option<(String, Size)>,
     undrawn: Undrawn,
@@ -505,6 +513,7 @@ impl AuthorCard {
             id: author.id.clone(),
             name: author_name(author),
             works: author.works.len(),
+            put: author_put(author),
             cover: author
                 .works
                 .iter()
@@ -516,6 +525,13 @@ impl AuthorCard {
     fn shape(&self) -> &'static str {
         shape(self.cover.as_ref().map(|(_, size)| *size))
     }
+}
+
+/// Where to hide the author or to show it again. Books in no folder are not an
+/// author that could be hidden.
+fn author_put(author: &Author) -> Option<String> {
+    author.name.as_ref()?;
+    Some(format!("/api/authors/{}/hidden", author.id))
 }
 
 fn author_name(author: &Author) -> String {
@@ -556,45 +572,46 @@ async fn list_authors(library: Arc<Library>, side: Side) -> Result<Html<String>,
 struct AuthorTemplate {
     tab: Tab,
     name: String,
+    put: Option<String>,
     works: Vec<Card>,
 }
 
 async fn author(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
-) -> Result<Html<String>, Failure> {
+) -> Result<Response, Failure> {
     list_author(library, id, Side::Shown).await
 }
 
 async fn hidden_author(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
-) -> Result<Html<String>, Failure> {
+) -> Result<Response, Failure> {
     list_author(library, id, Side::Hidden).await
 }
 
-async fn list_author(
-    library: Arc<Library>,
-    id: String,
-    side: Side,
-) -> Result<Html<String>, Failure> {
+async fn list_author(library: Arc<Library>, id: String, side: Side) -> Result<Response, Failure> {
     let authors = blocking(library.clone(), move |library| {
         library.authors(side.scope())
     })
     .await?;
-    let author = authors
-        .into_iter()
-        .find(|author| author.id == id)
-        .ok_or(NOT_FOUND)?;
+    let Some(author) = authors.into_iter().find(|author| author.id == id) else {
+        // Not "not found": going back to an author whose last book was hidden
+        // would end on a page without a way on. And not only for an author that
+        // is on the other side, which would tell that there is one.
+        return Ok(Redirect::to(side.authors()).into_response());
+    };
     let card = |entry| Card::new(&library, entry, Origin::Author(author.id.clone()), &[]);
-    render(&AuthorTemplate {
+    let page = render(&AuthorTemplate {
         name: author_name(&author),
+        put: author_put(&author),
         works: author.works.iter().map(card).collect(),
         tab: Tab {
             side,
             view: View::Author(author.id.clone()),
         },
-    })
+    })?;
+    Ok(page.into_response())
 }
 
 #[derive(Deserialize)]

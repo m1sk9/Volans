@@ -1,5 +1,10 @@
 {% extends "list.html" %}
 {% block heading %}{% if tab.side.is_hidden() %}Hidden authors{% else %}Authors{% endif %}{% endblock %}
+{% block help %}
+  {%- if tab.side.is_hidden() %}Press the button on an author to show all of its books again, even those hidden one by one.
+  {%- else %}Press the button on an author to hide all of its books, and those added to its folder later.
+  {%- endif %}
+{%- endblock %}
 {% block content %}
     <section aria-labelledby="all">
       <h2 id="all">All authors</h2>
@@ -16,6 +21,7 @@
             <span class="name"><a class="open" href="{{ tab.side.author(author.id) }}">{{ author.name }}</a></span>
             <span class="sub"><span>{{ author.works }} book{{ author.works|pluralize }}</span></span>
           </span>
+          {% if let Some(put) = &author.put %}{% let called = &author.name %}{% let away = tab.side.is_hidden() %}{% include "put.html" %}{% endif %}
         </div></li>
         {% endfor %}
       </ul>

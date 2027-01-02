@@ -1,8 +1,17 @@
 {% extends "list.html" %}
 {% block heading %}{% if tab.side.is_hidden() %}Hidden authors{% else %}Authors{% endif %}{% endblock %}
+{% block help %}
+  {%- if put.is_none() %}Press the button on a book to {% if tab.side.is_hidden() %}show it in the lists and the search again{% else %}hide it. It will only be under Hidden, and not in the lists or the search{% endif %}.
+  {%- else if tab.side.is_hidden() %}Show single books, or the whole author. That shows every book of the author, even those hidden one by one.
+  {%- else %}Hide single books, or the whole author with the books added to its folder later.
+  {%- endif %}
+{%- endblock %}
 {% block content %}
     <section aria-labelledby="all">
-      <h2 class="author" id="all">{{ name }}</h2>
+      <div class="titled">
+        <h2 class="author" id="all">{{ name }}</h2>
+        {% if let Some(put) = &put %}<button type="button" class="put whole" data-put="{{ put }}" data-name="{{ name }}"{% if tab.side.is_hidden() %} data-hidden{% endif %}>{% if tab.side.is_hidden() %}Show{% else %}Hide{% endif %} this author</button>{% endif %}
+      </div>
       {% if works.is_empty() %}
       <p>No hidden books in this folder now. Books added to it later will be hidden.</p>
       {% else %}
