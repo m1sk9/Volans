@@ -1,4 +1,4 @@
-import { type Changed, Changes, Line, changedOf, labelOf, reportOf } from "./hiding.ts";
+import { type Before, Changes, Line, backOf, beforeOf, bookOf, canOutlive, labelOf, reportOf } from "./hiding.ts";
 
 const FOCUS = "volans.picked";
 const PATIENCE = 15_000;
@@ -13,13 +13,11 @@ const line = new Line();
 /** The buttons that were pressed and not answered yet, with whether it was done. */
 const pending = new Map<string, Promise<boolean>>();
 /**
- * What the last press of a button changed, for the next one to take back. Not
- * the opposite request: showing an author again would show the books that were
- * hidden before it.
+ * How it was before the last press of a button, for the next one to take back.
+ * Not the opposite request: showing an author again would show the books that
+ * were hidden before it.
  */
-const answers = new Map<string, Changed>();
-/** The books that the button of their author turned with it. */
-const turned = new Map<HTMLElement, HTMLElement[]>();
+const befores = new Map<string, Before>();
 let isChanged = false;
 /** A request got no answer, so the list may or may not be as the server has it. */
 let isUnsure = false;
@@ -67,7 +65,12 @@ function setHidden(button: HTMLElement, isHidden: boolean): void {
   }
   button.toggleAttribute("data-hidden", isHidden);
   if (button.classList.contains("whole")) {
-    setWhole(button, isHidden);
+    const isAway = button.toggleAttribute("data-away");
+    button.textContent = labelOf(isHidden, isAway, "this author");
+    const list = button.closest("section")?.querySelector("ul");
+    if (list) {
+      list.inert = isAway;
+    }
     return;
   }
   const card = button.closest(".work, .files li");
@@ -76,52 +79,67 @@ function setHidden(button: HTMLElement, isHidden: boolean): void {
   button.title = labelOf(isHidden, isAway);
 }
 
-/** The author of this page, with the books that change with it. */
-function setWhole(button: HTMLElement, isHidden: boolean): void {
-  const list = button.closest("section")?.querySelector("ul");
-  const isAway = button.toggleAttribute("data-away");
-  button.textContent = labelOf(isHidden, isAway, "this author");
-  const books = [...(list?.querySelectorAll<HTMLElement>(".put") ?? [])];
-  // Taken back, only those: one that was hidden before the author still is.
-  const others = books.filter((book) => book.hasAttribute("data-hidden") !== isHidden);
-  for (const book of turned.get(button) ?? others) {
-    setHidden(book, isHidden);
+/** The books on the page of an author, which change with the button for all of it. */
+function booksOf(whole: HTMLElement): HTMLElement[] {
+  return [...(whole.closest("section")?.querySelectorAll<HTMLElement>("ul .put") ?? [])];
+}
+
+/**
+ * Shows what the server has done. Taken back, the books that the first request
+ * had left as they were are still the other way.
+ */
+function show(button: HTMLElement, url: string, isHidden: boolean, kept: string[]): void {
+  for (const same of buttonsFor(url)) {
+    setHidden(same, isHidden);
   }
-  if (turned.has(button)) {
-    turned.delete(button);
-  } else {
-    turned.set(button, others);
+  if (button.classList.contains("whole")) {
+    for (const book of booksOf(button)) {
+      const id = bookOf(book.dataset["put"] ?? "");
+      setHidden(book, id !== null && kept.includes(id) ? !isHidden : isHidden);
+    }
   }
-  if (list) {
-    list.inert = isAway;
+}
+
+/**
+ * Forgets what the press of `button` has made out of date: an author taken
+ * back after one of its books was pressed, or the other way round, would
+ * undo that press too.
+ */
+function forget(button: HTMLElement): void {
+  const others = button.classList.contains("whole")
+    ? booksOf(button)
+    : document.querySelectorAll<HTMLElement>(".put.whole");
+  for (const other of others) {
+    befores.delete(other.dataset["put"] ?? "");
   }
 }
 
 interface Answer {
   /** 0 without an answer. */
   status: number;
-  changed: Changed | null;
+  before: Before | null;
 }
 
-async function ask(url: string, hidden: boolean, back?: Changed): Promise<Answer> {
+async function ask(url: string, hidden: boolean, back: ReturnType<typeof backOf>): Promise<Answer> {
   try {
+    const body = JSON.stringify({ hidden, back });
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hidden, back }),
+      body,
       // Somebody may leave the page right after the press.
-      keepalive: true,
+      keepalive: canOutlive(body),
       // Cloudflare Access sends whoever is no longer signed in to another site.
       redirect: "manual",
       signal: AbortSignal.timeout(PATIENCE),
     });
     if (response.type === "opaqueredirect") {
-      return { status: 302, changed: null };
+      return { status: 302, before: null };
     }
-    const changed = response.ok ? changedOf(await response.json().catch(() => null)) : null;
-    return { status: response.status, changed };
+    const before = response.status === 200 ? beforeOf(await response.json().catch(() => null)) : null;
+    return { status: response.status, before };
   } catch {
-    return { status: 0, changed: null };
+    return { status: 0, before: null };
   }
 }
 
@@ -131,21 +149,22 @@ async function put(button: HTMLElement, url: string, hide: boolean): Promise<boo
   if (button.hasAttribute("data-hidden") === hide) {
     return true;
   }
-  const back = answers.get(url);
+  const taken = befores.get(url);
+  const back = backOf(taken);
   // Before the answer too, which may come when this page is gone.
   changes.mark();
-  const { status, changed } = await ask(url, hide, back);
+  const { status, before } = await ask(url, hide, back);
   changes.mark();
-  const isDone = status === 200;
+  // 204 for what was taken back, which has no answer to read.
+  const isDone = status === 200 || status === 204;
   if (isDone) {
     isChanged = true;
-    answers.delete(url);
-    if (!back && changed) {
-      answers.set(url, changed);
+    forget(button);
+    befores.delete(url);
+    if (!back && before?.changed) {
+      befores.set(url, before);
     }
-    for (const same of buttonsFor(url)) {
-      setHidden(same, hide);
-    }
+    show(button, url, hide, back ? back.kept : []);
   } else if (status === 0) {
     // Nobody knows whether it was done.
     isUnsure = true;
