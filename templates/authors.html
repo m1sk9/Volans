@@ -1,10 +1,10 @@
 {% extends "list.html" %}
-{% block heading %}Authors{% endblock %}
+{% block heading %}{% if tab.side.is_hidden() %}Hidden authors{% else %}Authors{% endif %}{% endblock %}
 {% block content %}
     <section aria-labelledby="all">
       <h2 id="all">All authors</h2>
       {% if authors.is_empty() %}
-      <p>No books yet. Put a folder of images or a PDF in your library, then rescan.</p>
+      <p>{% if tab.side.is_hidden() %}No hidden books.{% else %}No books yet. Put a folder of images or a PDF in your library, then rescan.{% endif %}</p>
       {% else %}
       <ul class="hang">
         {% for author in authors %}
@@ -13,7 +13,7 @@
           {%- else %}<span class="paper" aria-hidden="true"{% if !author.undrawn.0.is_empty() %} data-draw="{{ author.undrawn.0 }}"{% endif %}><b>{{ author.name }}</b><i>No cover</i></span>
           {%- endif %}
           <span class="cap">
-            <span class="name"><a class="open" href="/authors/{{ author.id }}">{{ author.name }}</a></span>
+            <span class="name"><a class="open" href="{{ tab.side.author(author.id) }}">{{ author.name }}</a></span>
             <span class="sub"><span>{{ author.works }} book{{ author.works|pluralize }}</span></span>
           </span>
         </div></li>

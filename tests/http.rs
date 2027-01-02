@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use volans::library::{Library, Thumbnail};
 use volans::scan::SETTLE_TIME;
+use volans::store::Scope;
 use volans::web::{self, Guard};
 
 const PORT: u16 = 4870;
@@ -53,7 +54,9 @@ impl App {
     }
 
     fn id(&self) -> String {
-        self.library.store().entries().unwrap()[0].id.clone()
+        self.library.store().entries(Scope::All).unwrap()[0]
+            .id
+            .clone()
     }
 
     async fn send(&self, request: Request<Body>) -> Response<Body> {
@@ -90,7 +93,7 @@ impl App {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
         self.rescan();
-        let entries = self.library.store().entries().unwrap();
+        let entries = self.library.store().entries(Scope::All).unwrap();
         let mut entries = entries.into_iter();
         let entry = entries.find(|entry| entry.path == name.as_bytes());
         entry.unwrap().id
@@ -140,8 +143,12 @@ impl App {
     }
 
     async fn search(&self, query: &str) -> String {
+        self.search_at("/search", query).await
+    }
+
+    async fn search_at(&self, path: &str, query: &str) -> String {
         let body = format!("q={}", percent_encoded(query));
-        let request = request(Method::POST, "/search")
+        let request = request(Method::POST, path)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(body))
             .unwrap();
@@ -174,6 +181,71 @@ impl App {
         let path = format!("/api/works/{id}/thumb?version={version}&failed=true");
         let request = request(Method::POST, &path).body(Body::empty()).unwrap();
         self.send(request).await.status()
+    }
+
+    fn id_at(&self, path: &str) -> String {
+        let entries = self.library.store().entries(Scope::All).unwrap();
+        let found = entries.iter().find(|entry| entry.path == path.as_bytes());
+        found.unwrap().id.clone()
+    }
+
+    fn author_id(&self, path: &str) -> String {
+        self.library.author_id(path.as_bytes(), false)
+    }
+
+    async fn hide(&self, path: &str) -> String {
+        let id = self.id_at(path);
+        self.set_hidden(&format!("/works/{id}"), true).await;
+        id
+    }
+
+    /// `path` is the page of a book or an author.
+    async fn set_hidden(&self, path: &str, hidden: bool) -> Value {
+        self.put(path, json!({"hidden": hidden})).await
+    }
+
+    /// Returns what the answer says of the state before.
+    async fn put(&self, path: &str, change: Value) -> Value {
+        let response = self.post(&format!("/api{path}/hidden"), change).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&body(response).await).unwrap()
+    }
+
+    /// Returns to `hidden` what the request with the answer `before` did.
+    async fn take_back(&self, path: &str, hidden: bool, before: &Value) -> StatusCode {
+        let back = json!({"kept": before["kept"], "rule": before["rule"]});
+        let change = json!({"hidden": hidden, "back": back});
+        let response = self.post(&format!("/api{path}/hidden"), change).await;
+        response.status()
+    }
+
+    /// A book whose content differs from that of `add_book` by its `width`.
+    fn add_other_book(&self, path: &str, width: u32) {
+        let folder = self.root.path().join(path);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("1.png"), picture(width, 40)).unwrap();
+        self.rescan();
+    }
+
+    /// Everything the shown side says, one page after another.
+    async fn shown_pages(&self, query: &str) -> String {
+        let mut pages = Vec::new();
+        for path in ["/", "/authors", "/issues"] {
+            pages.push(self.html(path).await);
+        }
+        for (url, _) in self.authors().await {
+            pages.push(self.html(&url).await);
+        }
+        // Without the heading, which repeats the query.
+        pages.push(self.search(query).await.replace(&format!("“{query}”"), ""));
+        pages.concat()
+    }
+
+    fn rename(&self, from: &str, to: &str) {
+        let root = self.root.path();
+        fs::create_dir_all(root.join(to).parent().unwrap()).unwrap();
+        fs::rename(root.join(from), root.join(to)).unwrap();
+        self.rescan();
     }
 
     async fn thumbnail(&self) -> Response<Body> {
@@ -253,6 +325,11 @@ async fn every_response_carries_the_security_headers() {
         &app.author("&#60;s&#62;&#38;book").await,
         "/authors/none",
         "/issues",
+        "/hidden",
+        "/hidden/authors",
+        "/hidden/authors/none",
+        "/hidden/issues",
+        "/hidden/search",
         "/healthz",
         "/favicon.ico",
         "/static/style.css",
@@ -275,6 +352,9 @@ async fn every_response_carries_the_security_headers() {
     }
     let without_host = Request::get("/").body(Body::empty()).unwrap();
     responses.push(app.send(without_host).await);
+    for path in ["/api/works/none/hidden", "/api/authors/none/hidden"] {
+        responses.push(app.post(path, json!({"hidden": true})).await);
+    }
 
     for response in responses {
         let headers = response.headers();
@@ -677,7 +757,7 @@ async fn many_thumbnails_asked_for_at_once_all_arrive() {
     let requests: Vec<_> = app
         .library
         .store()
-        .entries()
+        .entries(Scope::All)
         .unwrap()
         .into_iter()
         .map(|entry| {
@@ -732,7 +812,7 @@ async fn covers_replaced_by_large_ones_since_the_scan_all_arrive() {
     let requests: Vec<_> = app
         .library
         .store()
-        .entries()
+        .entries(Scope::All)
         .unwrap()
         .into_iter()
         .map(|entry| {
@@ -888,7 +968,12 @@ async fn using_the_app_never_changes_the_library() {
     assert_eq!(app.thumbnail().await.status(), StatusCode::OK);
     app.post(&format!("/api/works/{id}/progress"), json!({"page": 2}))
         .await;
+    app.hide(FOLDER).await;
+    let author = app.author_id(FOLDER);
+    app.set_hidden(&format!("/authors/{author}"), true).await;
+    app.get("/hidden").await;
     app.post("/api/rescan", json!({})).await;
+    app.set_hidden(&format!("/authors/{author}"), false).await;
 
     assert_eq!(snapshot(), before);
 }
@@ -955,7 +1040,7 @@ async fn an_author_shows_the_first_cover_there_is() {
     app.add_pdf("架空/1.pdf", &pdf_body());
     app.add_book("架空/10");
     app.add_book("架空/2");
-    let entries = app.library.store().entries().unwrap();
+    let entries = app.library.store().entries(Scope::All).unwrap();
     let second = entries.iter().find(|entry| entry.title == "2").unwrap();
     let list = app.html("/authors").await;
     assert_eq!(
@@ -1009,7 +1094,7 @@ async fn the_url_of_an_author_outlives_a_restart_but_not_a_rename() {
     let again = Library::open(root, app.data.path()).unwrap();
     assert!(
         again
-            .authors()
+            .authors(Scope::Shown)
             .unwrap()
             .iter()
             .any(|author| author.id == id)
@@ -1141,7 +1226,7 @@ async fn books_to_continue_and_search_results_link_to_the_author() {
     let app = App::new();
     app.add_book("架空/シリーズ/海の本");
     let author = app.author("架空").await;
-    let entries = app.library.store().entries().unwrap();
+    let entries = app.library.store().entries(Scope::All).unwrap();
     let book = entries
         .iter()
         .find(|entry| entry.title == "海の本")
@@ -1216,7 +1301,7 @@ async fn a_drawn_cover_outlives_a_restart_and_a_rename_but_not_the_pdf() {
     app.rescan();
     assert_eq!(app.stored_thumbnails(), stored);
     let again = Library::open(app.root.path().to_owned(), app.data.path()).unwrap();
-    let entries = again.entries().unwrap();
+    let entries = again.entries(Scope::All).unwrap();
     let cover = entries.iter().find(|entry| entry.id == id).unwrap().cover;
     assert_eq!(
         cover.map(|size| (size.width, size.height)),
@@ -1421,4 +1506,492 @@ async fn an_author_with_only_pdfs_offers_all_of_them_until_there_is_a_cover() {
     assert!(app.undrawn("/authors").await.is_empty());
     let page = app.html("/authors").await;
     assert!(page.contains(&format!(r#"src="/api/works/{second}/thumb""#)));
+}
+
+#[tokio::test]
+async fn a_hidden_book_is_on_no_list_and_in_no_search() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.add_book("架空/山の本");
+    fs::write(app.root.path().join("架空/海の本/波.png"), picture(3, 4)).unwrap();
+    app.rescan();
+    let id = app.id_at("架空/海の本");
+    app.post(&format!("/api/works/{id}/progress"), json!({"page": 1}))
+        .await;
+    assert!(app.html("/").await.contains("Continue reading"));
+    for query in ["海", "架空", "波"] {
+        assert!(app.search(query).await.contains(&id), "{query}");
+    }
+
+    app.hide("架空/海の本").await;
+
+    assert!(!app.html("/").await.contains("Continue reading"));
+    for query in ["海", "架空", "波"] {
+        let pages = app.shown_pages(query).await;
+        assert!(!pages.contains(&id) && !pages.contains("海の本"), "{query}");
+    }
+    assert!(app.search("波").await.contains("No results for"));
+    let authors = app.html("/authors").await;
+    assert!(authors.contains("架空") && !authors.contains("2 books"));
+
+    let hidden = app.html("/hidden").await;
+    assert!(hidden.contains("海の本") && hidden.contains("Continue reading"));
+    assert!(!hidden.contains("山の本"));
+    for query in ["海", "架空", "波"] {
+        let found = app.search_at("/hidden/search", query).await;
+        assert!(found.contains(&id) && !found.contains("山"), "{query}");
+    }
+    let author = app.author_id("架空/海の本");
+    let page = app.html(&format!("/hidden/authors/{author}")).await;
+    assert!(page.contains("海の本") && !page.contains("山の本"));
+
+    app.set_hidden(&format!("/works/{id}"), false).await;
+    assert!(app.html("/").await.contains("海の本"));
+    assert!(app.search("波").await.contains(&id));
+    assert!(!app.html("/hidden").await.contains("海の本"));
+}
+
+#[tokio::test]
+async fn an_author_whose_books_are_all_hidden_is_not_there() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    app.hide("架空/海の本").await;
+
+    assert_eq!(app.get(&author).await.status(), StatusCode::NOT_FOUND);
+    assert!(!app.html("/authors").await.contains("架空"));
+    let hidden = app.html("/hidden/authors").await;
+    assert!(hidden.contains("架空") && hidden.contains(&format!("href=\"/hidden{author}\"")));
+    let other = app.author("&#60;s&#62;&#38;book").await;
+    let other = app.get(&format!("/hidden{other}")).await;
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn neither_covers_nor_drawings_of_hidden_books_are_asked_for() {
+    let app = App::new();
+    app.add_book("作者/絵の本");
+    let pdf = app.add_pdf("作者/文書.pdf", &pdf_body());
+    let image = app.id_at("作者/絵の本");
+    assert!(app.html("/authors").await.contains(&image));
+    app.hide("作者/絵の本").await;
+    assert!(!app.html("/authors").await.contains(&image));
+    assert!(app.html("/authors").await.contains(&pdf));
+    app.hide("作者/文書.pdf").await;
+    for path in ["/", "/authors"] {
+        assert!(app.undrawn(path).await.is_empty(), "{path}");
+    }
+    assert!(app.undrawn("/hidden").await[0].starts_with(&pdf));
+}
+
+#[tokio::test]
+async fn files_left_out_of_a_search_do_not_count_hidden_books() {
+    let app = App::new();
+    let folder = app.root.path().join("架空/多い本");
+    fs::create_dir_all(&folder).unwrap();
+    for number in 0..120 {
+        fs::write(folder.join(format!("葉{number}.png")), png(number)).unwrap();
+    }
+    app.rescan();
+    assert!(app.search("葉").await.contains("20 more not shown"));
+    app.hide("架空/多い本").await;
+    let found = app.search("葉").await;
+    assert!(found.contains("No results for") && !found.contains("more not shown"));
+    let hidden = app.search_at("/hidden/search", "葉").await;
+    assert!(hidden.contains("20 more not shown"));
+}
+
+#[tokio::test]
+async fn files_that_could_not_be_added_to_a_hidden_book_are_not_named() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.add_book("架空/山の本");
+    for folder in ["架空/海の本", "架空/山の本"] {
+        fs::write(app.root.path().join(folder).join("空.png"), b"").unwrap();
+    }
+    app.rescan();
+    let issues = async |path: &str| app.html(path).await;
+    assert!(issues("/").await.contains("2 items could not be added"));
+
+    app.hide("架空/海の本").await;
+    assert!(issues("/").await.contains("1 item could not be added"));
+    let shown = issues("/issues").await;
+    assert!(shown.contains("山の本") && !shown.contains("海の本"));
+    let hidden = issues("/hidden/issues").await;
+    assert!(hidden.contains("海の本") && !hidden.contains("山の本"));
+    let list = issues("/hidden").await;
+    assert!(list.contains("1 item could not be added") && list.contains("\"/hidden/issues\""));
+
+    let author = app.author_id("架空/海の本");
+    app.set_hidden(&format!("/authors/{author}"), true).await;
+    assert!(!issues("/").await.contains("could not be added"));
+    assert!(!issues("/issues").await.contains("架空"));
+}
+
+#[tokio::test]
+async fn a_hidden_author_hides_what_is_added_or_moved_there_even_under_a_new_name() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.add_book("別人/山の本");
+    let author = app.author("架空").await;
+    app.set_hidden(&author, true).await;
+    assert!(!app.shown_pages("海").await.contains("海の本"));
+
+    fs::create_dir(app.root.path().join("架空/川の本")).unwrap();
+    fs::write(app.root.path().join("架空/川の本/1.png"), picture(5, 6)).unwrap();
+    app.rename("別人/山の本", "架空/山の本");
+    for name in ["海の本", "川の本", "山の本"] {
+        assert!(!app.shown_pages("本").await.contains(name), "{name}");
+    }
+
+    app.rename("架空", "改名");
+    assert!(!app.shown_pages("改名").await.contains("改名"));
+    fs::create_dir(app.root.path().join("改名/空の本")).unwrap();
+    fs::write(app.root.path().join("改名/空の本/1.png"), picture(7, 8)).unwrap();
+    app.rescan();
+    assert!(!app.shown_pages("空").await.contains("空の本"));
+    assert!(app.html("/hidden").await.contains("空の本"));
+
+    app.rename("改名/海の本", "別人/海の本");
+    assert!(!app.shown_pages("海").await.contains("海の本"));
+
+    let author = format!("/authors/{}", app.author_id("改名/空の本"));
+    app.set_hidden(&author, false).await;
+    assert!(app.html(&author).await.contains("空の本"));
+    assert!(app.html("/hidden").await.contains("海の本"));
+    assert!(!app.html("/hidden/authors").await.contains("改名"));
+}
+
+#[tokio::test]
+async fn a_hidden_author_without_books_can_still_be_shown_again() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    app.set_hidden(&author, true).await;
+    fs::remove_dir_all(app.root.path().join("架空")).unwrap();
+    app.rescan();
+
+    assert!(app.html("/hidden/authors").await.contains("0 books"));
+    let page = app.html(&format!("/hidden{author}")).await;
+    assert!(page.contains("No hidden books in this folder now."));
+    app.set_hidden(&author, false).await;
+    assert!(!app.html("/hidden/authors").await.contains("架空"));
+    let path = format!("/api{author}/hidden");
+    let gone = app.post(&path, json!({"hidden": true})).await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_hidden_book_still_opens_by_its_address_and_leads_to_the_hidden_list() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let pdf = app.add_pdf("架空/文書.pdf", &pdf_body());
+    let id = app.hide("架空/海の本").await;
+    app.hide("架空/文書.pdf").await;
+    for path in [
+        format!("/works/{id}"),
+        format!("/api/works/{id}"),
+        format!("/api/works/{id}/pages/1"),
+        format!("/api/works/{id}/thumb"),
+        format!("/api/works/{pdf}/file"),
+    ] {
+        assert_eq!(app.get(&path).await.status(), StatusCode::OK, "{path}");
+    }
+    let path = format!("/api/works/{id}/progress");
+    let saved = app.post(&path, json!({"page": 1})).await;
+    assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+
+    let list = async |path: &str| between(&app.html(path).await, "id=\"list\" href=\"", "\"");
+    let author = app.author_id("架空/海の本");
+    assert_eq!(list(&format!("/works/{id}")).await, ["/hidden"]);
+    assert_eq!(
+        list(&format!("/works/{id}?author={author}")).await,
+        [format!("/hidden/authors/{author}")]
+    );
+}
+
+#[tokio::test]
+async fn the_hidden_lists_stay_among_themselves() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.hide("架空/海の本").await;
+    let author = app.author_id("架空/海の本");
+    let page = format!("/hidden/authors/{author}");
+    for (path, query) in [
+        ("/hidden", "?hidden".to_owned()),
+        ("/hidden/authors", "?hidden&author=".to_owned()),
+        (&page, format!("?hidden&author={author}")),
+    ] {
+        let html = app.html(path).await;
+        assert!(html.contains("action=\"/hidden/search\""), "{path}");
+        assert!(html.contains("<title>Volans</title>"), "{path}");
+        let action = format!("action=\"/api/rescan{}\"", query.replace('&', "&#38;"));
+        assert!(html.contains(&action), "{path}");
+        let back = app.post(&format!("/api/rescan{query}"), json!({})).await;
+        assert_eq!(back.headers()["location"], path);
+    }
+    let links = author_links(&app.html("/hidden").await);
+    assert_eq!(links, [(page, "架空|".to_owned())]);
+    let back = app.post("/api/rescan?hidden&author=none", json!({})).await;
+    assert_eq!(back.headers()["location"], "/hidden/authors");
+    assert!(
+        app.html("/hidden/issues")
+            .await
+            .contains("href=\"/hidden\"")
+    );
+}
+
+#[tokio::test]
+async fn invalid_requests_to_hide_are_refused() {
+    let app = App::new();
+    app.add_pdf("a.pdf", &pdf_body());
+    let work = format!("/api/works/{}/hidden", app.id());
+    for body in [
+        json!({}),
+        json!({"hidden": 1}),
+        json!({"hidden": "true"}),
+        json!({"hidden": true, "path": "x"}),
+    ] {
+        assert!(app.post(&work, body).await.status().is_client_error());
+    }
+    let none = app.library.author_id(b"a.pdf", true);
+    for (path, status) in [
+        ("/api/works/none/hidden", StatusCode::NOT_FOUND),
+        ("/api/authors/none/hidden", StatusCode::NOT_FOUND),
+        ("/api/authors/..%2Fa/hidden", StatusCode::NOT_FOUND),
+        (
+            &format!("/api/authors/{none}/hidden"),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let response = app.post(path, json!({"hidden": true})).await;
+        assert_eq!(response.status(), status, "{path}");
+    }
+    let request = request(Method::POST, &work)
+        .header("sec-fetch-site", "cross-site")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"hidden": true}"#))
+        .unwrap();
+    assert_eq!(app.send(request).await.status(), StatusCode::FORBIDDEN);
+    assert!(app.html("/hidden").await.contains("No hidden books."));
+}
+
+#[tokio::test]
+async fn hiding_while_searching_and_scanning_does_not_get_stuck() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let id = app.id_at("架空/海の本");
+    let author = app.author_id("架空/海の本");
+    let (library, id, author) = (&app.library, &id, &author);
+    let search = || {
+        let entries = library.entries(Scope::Shown).unwrap();
+        library.search(&["本".to_owned()], &entries).unwrap();
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| (0..50).for_each(|_| search()));
+        scope.spawn(|| {
+            (0..50).for_each(|_| {
+                library.rescan().unwrap();
+            })
+        });
+        for round in 0..50 {
+            let hidden = round % 2 == 0;
+            library.store().set_hidden(id, hidden).unwrap();
+            library.set_author_hidden(author, hidden, None).unwrap();
+        }
+    });
+}
+
+#[tokio::test]
+async fn a_hidden_book_copied_before_it_is_removed_never_shows() {
+    let app = App::new();
+    app.add_book("架空/秘密");
+    app.hide("架空/秘密").await;
+
+    app.add_book("別の棚/秘密");
+    assert!(!app.shown_pages("秘密").await.contains("秘密"));
+    fs::remove_dir_all(app.root.path().join("架空")).unwrap();
+    app.rescan();
+    assert!(!app.shown_pages("秘密").await.contains("秘密"));
+    assert!(app.html("/hidden").await.contains("秘密"));
+}
+
+#[tokio::test]
+async fn skipped_items_are_counted_on_their_own_side() {
+    let app = App::new();
+    app.add_book("架空/一巻");
+    let author = app.author_id("架空");
+    app.set_hidden(&format!("/authors/{author}"), true).await;
+    for path in ["架空/二巻", "新刊", "新刊二"] {
+        let folder = app.root.path().join(path);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("1.png"), picture(30, 40)).unwrap();
+    }
+    // All files are recent, so the known books are skipped too.
+    let summary = app.library.rescan_at(SystemTime::now()).unwrap();
+
+    assert_eq!(summary.deferred, 5);
+    assert!(app.html("/").await.contains("Skipped 3 items"));
+    assert!(app.html("/hidden").await.contains("Skipped 2 items"));
+}
+
+#[tokio::test]
+async fn taking_back_a_hidden_author_shows_a_book_found_since_and_keeps_one_hidden_before() {
+    let app = App::new();
+    app.add_other_book("架空/海の本", 31);
+    app.add_other_book("架空/山の本", 32);
+    let author = app.author("架空").await;
+    let sea = app.hide("架空/海の本").await;
+
+    let before = app.set_hidden(&author, true).await;
+    assert_eq!(
+        before,
+        json!({"changed": true, "kept": [sea], "rule": false})
+    );
+    let again = app.set_hidden(&author, true).await;
+    assert_eq!(
+        (&again["changed"], &again["rule"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(again["kept"].as_array().unwrap().len(), 2);
+    app.add_other_book("架空/川の本", 33);
+    assert!(!app.html("/").await.contains("の本"));
+    let status = app.take_back(&author, false, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let shown = app.html("/").await;
+    assert!(shown.contains("山の本") && shown.contains("川の本") && !shown.contains("海の本"));
+    let hidden = app.html("/hidden").await;
+    assert!(hidden.contains(&sea) && !hidden.contains("川の本"));
+    assert!(app.library.store().hidden_folders().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn taking_back_a_shown_author_hides_a_book_found_since_and_keeps_one_shown_before() {
+    let app = App::new();
+    app.add_other_book("架空/海の本", 31);
+    app.add_other_book("架空/山の本", 32);
+    let author = app.author("架空").await;
+    app.set_hidden(&author, true).await;
+    let sea = app.id_at("架空/海の本");
+    let one = app.set_hidden(&format!("/works/{sea}"), false).await;
+    assert_eq!(one, json!({"changed": true, "kept": [], "rule": false}));
+
+    let before = app.set_hidden(&author, false).await;
+    assert_eq!(
+        before,
+        json!({"changed": true, "kept": [sea], "rule": true})
+    );
+    app.add_other_book("架空/川の本", 33);
+    assert!(app.html("/").await.contains("川の本"));
+    let status = app.take_back(&author, true, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let shown = app.html("/").await;
+    assert!(shown.contains("海の本") && !shown.contains("山の本") && !shown.contains("川の本"));
+    let folders = app.library.store().hidden_folders().unwrap();
+    assert_eq!(folders, ["架空".as_bytes()]);
+}
+
+#[tokio::test]
+async fn taking_back_a_shown_book_hides_a_copy_found_since() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let sea = format!("/works/{}", app.hide("架空/海の本").await);
+
+    let before = app.set_hidden(&sea, false).await;
+    app.add_book("別の人/海の本の写し");
+    assert!(app.html("/").await.contains("海の本の写し"));
+    let status = app.take_back(&sea, true, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert!(!app.html("/").await.contains("海の本"));
+    assert!(app.html("/hidden").await.contains("海の本の写し"));
+}
+
+#[tokio::test]
+async fn taking_back_a_hidden_book_shows_a_copy_found_since() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let id = app.id_at("架空/海の本");
+    let sea = format!("/works/{id}");
+
+    let before = app.set_hidden(&sea, true).await;
+    assert_eq!(before, json!({"changed": true, "kept": [], "rule": false}));
+    app.add_book("別の人/海の本の写し");
+    assert!(!app.html("/").await.contains("海の本"));
+    let status = app.take_back(&sea, false, &before).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let shown = app.html("/").await;
+    assert!(shown.contains("海の本の写し") && shown.contains(&id));
+    assert!(!app.html("/hidden").await.contains("海の本"));
+}
+
+#[tokio::test]
+async fn a_press_that_changes_nothing_says_so() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    let id = app.hide("架空/海の本").await;
+    app.set_hidden(&author, true).await;
+
+    let book = app.set_hidden(&format!("/works/{id}"), true).await;
+    assert_eq!(book, json!({"changed": false, "kept": [id], "rule": false}));
+    let whole = app.set_hidden(&author, true).await;
+    assert_eq!(whole, json!({"changed": false, "kept": [id], "rule": true}));
+}
+
+#[tokio::test]
+async fn a_book_that_is_missing_can_be_taken_back_and_a_renamed_author_cannot() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let author = app.author("架空").await;
+    let sea = format!("/works/{}", app.hide("架空/海の本").await);
+    let book = app.set_hidden(&sea, false).await;
+    let whole = app.set_hidden(&author, true).await;
+    app.take_back(&author, false, &whole).await;
+
+    fs::remove_dir_all(app.root.path().join("架空")).unwrap();
+    app.rescan();
+    let status = app.take_back(&sea, true, &book).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    app.add_book("改名/海の本");
+    assert!(app.html("/hidden").await.contains("海の本"));
+    assert!(!app.html("/").await.contains("海の本"));
+
+    let status = app.take_back(&author, true, &whole).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn taking_back_is_refused_for_unknown_books_and_rules_through_a_book() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let id = app.id_at("架空/海の本");
+    for (path, body, status) in [
+        (
+            "/api/works/none/hidden".to_owned(),
+            json!({"hidden": true, "back": {"kept": [id], "rule": false}}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/works/{id}/hidden"),
+            json!({"hidden": true, "back": {"kept": [], "rule": true}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/api/works/{id}/hidden"),
+            json!({"hidden": true, "back": {"kept": []}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("/api/works/{id}/hidden"),
+            json!({"hidden": true, "back": {"changed": true, "kept": [], "rule": false}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(app.post(&path, body).await.status(), status);
+    }
+    assert!(app.html("/").await.contains("海の本"));
 }

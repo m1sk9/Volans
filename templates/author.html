@@ -1,10 +1,14 @@
 {% extends "list.html" %}
-{% block heading %}Authors{% endblock %}
+{% block heading %}{% if tab.side.is_hidden() %}Hidden authors{% else %}Authors{% endif %}{% endblock %}
 {% block content %}
     <section aria-labelledby="all">
       <h2 class="author" id="all">{{ name }}</h2>
+      {% if works.is_empty() %}
+      <p>No hidden books in this folder now. Books added to it later will be hidden.</p>
+      {% else %}
       <ul class="hang">
         {% for work in works %}{% include "card.html" %}{% endfor %}
       </ul>
+      {% endif %}
     </section>
 {% endblock %}

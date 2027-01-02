@@ -81,13 +81,17 @@ pub struct Author {
     pub id: String,
     /// `None` for the works that are not in any folder.
     pub name: Option<Vec<u8>>,
-    /// Never empty, and in the order of `entries`.
+    /// In the order of `entries`. Empty only for a hidden folder.
     pub works: Vec<Entry>,
 }
 
 /// Groups works by author, in natural order, with those without one at the end.
-pub fn group(key: &Key, entries: Vec<Entry>) -> Vec<Author> {
-    let mut works: HashMap<Option<Vec<u8>>, Vec<Entry>> = HashMap::new();
+/// The authors of `folders` are there even without works.
+pub fn group(key: &Key, entries: Vec<Entry>, folders: Vec<Vec<u8>>) -> Vec<Author> {
+    let mut works: HashMap<Option<Vec<u8>>, Vec<Entry>> = folders
+        .into_iter()
+        .map(|folder| (Some(folder), Vec::new()))
+        .collect();
     for entry in entries {
         let name = name(&entry.path, entry.is_pdf).map(<[u8]>::to_vec);
         works.entry(name).or_default().push(entry);
@@ -125,12 +129,13 @@ mod tests {
             progress: None,
             cover: None,
             undrawn: None,
+            hidden: false,
         }
     }
 
     fn names(paths: &[(&[u8], bool)]) -> Vec<(Option<Vec<u8>>, usize)> {
         let entries = paths.iter().map(|(path, pdf)| entry(path, *pdf)).collect();
-        group(&Key([1; KEY_BYTES]), entries)
+        group(&Key([1; KEY_BYTES]), entries, Vec::new())
             .into_iter()
             .map(|author| (author.name, author.works.len()))
             .collect()
@@ -179,6 +184,17 @@ mod tests {
                 (None, 1),
             ]
         );
+    }
+
+    #[test]
+    fn a_folder_without_works_is_an_author_only_when_asked_for() {
+        let folders = vec![b"b".to_vec(), b"a".to_vec()];
+        let key = Key([1; KEY_BYTES]);
+        let authors: Vec<_> = group(&key, vec![entry(b"b/x", false)], folders)
+            .into_iter()
+            .map(|author| (author.name.unwrap(), author.works.len()))
+            .collect();
+        assert_eq!(authors, [(b"a".to_vec(), 0), (b"b".to_vec(), 1)]);
     }
 
     #[test]

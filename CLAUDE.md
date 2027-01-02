@@ -7,6 +7,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - `src/scan.rs`: reads the library and builds works and pages. Never touches the database
 - `src/reconcile.rs`: matches the works found with the known ones and follows renames (pure functions)
 - `src/store.rs`: SQLite. When you change the schema, raise `user_version` and write a migration
+- `src/hide.rs`: tells which paths belong to hidden works and authors, and follows hidden folders to their new names (pure functions). `works.hidden` alone decides what is shown; every list takes a `Scope`
 - `src/thumb.rs`: measures and shrinks covers (pure functions). Raise `VERSION` when a change alters the output
 - `src/author.rs`: derives the authors from the paths of the works, and their IDs from a key kept in the data folder
 - `src/library.rs`: connects scanning and storage, reads the original pages, and keeps the thumbnails, including the covers of PDFs that browsers send
@@ -43,6 +44,7 @@ Volans is a personal viewer for images and PDFs. `README.md` has how to use it, 
 - Never loosen the CSP. No inline scripts or styles (including `style` attributes), external CDNs, fonts or analytics. The only exception is `'wasm-unsafe-eval'` on the response of the pdf.js worker.
 - Never listen on anything but 127.0.0.1 with `--no-auth`.
 - With Access configured, only `/healthz` may skip verification. Never log JWTs or email addresses.
+- Never let a hidden book, its author or its files show outside `/hidden`, not even in a number, except when it is opened by its own address.
 - Never write to SQLite when nothing has changed.
 - Never store a cover sent by a browser as it is. Check its size before decoding, encode it again, and accept it only for the version of the PDF it was drawn from.
 - Never record a failure of the network, the sign-in or one browser as a PDF that cannot be drawn. The only exception is a file of pdf.js that was missing for a moment: pdf.js does not say so, and the PDF is left alone in that tab.

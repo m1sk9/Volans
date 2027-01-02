@@ -3,7 +3,7 @@ use crate::media::{self, FileKind, ImageKind};
 use crate::natural::NaturalKey;
 use crate::scan::{self, Page, Pdf, Scan};
 use crate::search::{self, Hits};
-use crate::store::{self, Entry, Store};
+use crate::store::{self, Before, Entry, Scope, Store};
 use crate::thumb::{self, Size};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -102,6 +102,8 @@ pub struct Library {
     drawn: Mutex<HashMap<String, Option<Size>>>,
     store: Mutex<Store>,
     summary: Mutex<Summary>,
+    /// What the last scan skipped because it may still be copying.
+    deferred: Mutex<Vec<Vec<u8>>>,
     scanning: Mutex<()>,
 }
 
@@ -125,6 +127,7 @@ impl Library {
             drawn: Mutex::default(),
             store: Mutex::new(store),
             summary: Mutex::default(),
+            deferred: Mutex::default(),
             scanning: Mutex::default(),
         })
     }
@@ -137,11 +140,17 @@ impl Library {
         *lock(&self.summary)
     }
 
+    /// How much the last scan skipped because it may still be copying.
+    pub fn deferred(&self, scope: Scope) -> Result<usize, Error> {
+        let deferred = lock(&self.deferred).clone();
+        Ok(self.store().count_within(scope, &deferred)?)
+    }
+
     /// The works in the library, in no order.
-    pub fn entries(&self) -> Result<Vec<Entry>, Error> {
+    pub fn entries(&self, scope: Scope) -> Result<Vec<Entry>, Error> {
         let (mut entries, pdfs) = {
             let store = self.store();
-            (store.entries()?, store.pdfs()?)
+            (store.entries(scope)?, store.pdfs()?)
         };
         let pdfs: HashMap<_, _> = pdfs.into_iter().collect();
         let mut drawn = lock(&self.drawn);
@@ -158,15 +167,62 @@ impl Library {
     }
 
     /// The works in the library, in the order of the list.
-    pub fn works(&self) -> Result<Vec<Entry>, Error> {
-        let mut works = self.entries()?;
+    pub fn works(&self, scope: Scope) -> Result<Vec<Entry>, Error> {
+        let mut works = self.entries(scope)?;
         works
             .sort_by_cached_key(|work| (NaturalKey::new(work.title.as_bytes()), work.path.clone()));
         Ok(works)
     }
 
-    pub fn authors(&self) -> Result<Vec<Author>, Error> {
-        Ok(author::group(&self.authors_key, self.works()?))
+    /// The hidden ones include the folders without works: nobody could show them
+    /// again otherwise, and they would hide what is added to them later.
+    pub fn authors(&self, scope: Scope) -> Result<Vec<Author>, Error> {
+        let folders = match scope {
+            Scope::Hidden => self.store().hidden_folders()?,
+            Scope::Shown | Scope::All => Vec::new(),
+        };
+        Ok(author::group(
+            &self.authors_key,
+            self.works(scope)?,
+            folders,
+        ))
+    }
+
+    /// Hides or shows an author with every work, or with `back` returns to
+    /// `hidden` what that did. `None` when there is no such author.
+    pub fn set_author_hidden(
+        &self,
+        id: &str,
+        hidden: bool,
+        back: Option<&Before>,
+    ) -> Result<Option<Before>, Error> {
+        // One lock for both, or a scan could rename the folder in between.
+        let mut store = self.store();
+        let folders = store.hidden_folders()?;
+        let entries = store.entries(Scope::All)?;
+        let names = entries
+            .iter()
+            .filter_map(|entry| author::name(&entry.path, entry.is_pdf))
+            .chain(folders.iter().map(Vec::as_slice));
+        let names: HashSet<_> = names.collect();
+        let Some(name) = names
+            .into_iter()
+            .find(|name| self.authors_key.id(Some(name)) == id)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(match back {
+            Some(back) => {
+                store.take_folder_back(name, hidden, back)?;
+                Before::default()
+            }
+            None => store.set_folder_hidden(name, hidden)?,
+        }))
+    }
+
+    /// Whether this is the ID shared by the works that are in no folder.
+    pub fn is_no_author(&self, id: &str) -> bool {
+        self.authors_key.id(None) == id
     }
 
     pub fn author_id(&self, path: &[u8], is_pdf: bool) -> String {
@@ -189,6 +245,7 @@ impl Library {
             changed,
         };
         *lock(&self.summary) = summary;
+        *lock(&self.deferred) = scan.deferred;
         if changed {
             *lock(&self.index) = None;
         }
@@ -375,7 +432,10 @@ impl Library {
         })
     }
 
-    pub fn search(&self, terms: &[String]) -> Result<Hits, Error> {
+    /// Searches only `entries`. The index itself does not know what is hidden, so
+    /// it cannot be out of date about it.
+    pub fn search(&self, terms: &[String], entries: &[Entry]) -> Result<Hits, Error> {
+        let among = entries.iter().map(|entry| entry.id.as_str()).collect();
         let mut index = lock(&self.index);
         let index = match &mut *index {
             Some(index) => index,
@@ -387,7 +447,7 @@ impl Library {
                 empty.insert(search::Index::new(works))
             }
         };
-        Ok(index.find(terms))
+        Ok(index.find(terms, &among))
     }
 
     /// The real path of a PDF, checked to still be one inside the library.

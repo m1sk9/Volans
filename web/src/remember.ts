@@ -2,7 +2,7 @@ import { type Place, isPlace } from "./place.ts";
 
 const KEY = "volans.searches";
 const KEPT = 5;
-const LIST = /^\/(authors(\/[0-9a-f]{32})?)?$/;
+const LIST = /^\/(hidden|(hidden\/)?authors(\/[0-9a-f]{32})?)?$/;
 const ID = /^[0-9a-f]{16}$/;
 
 /** A search to return to from a book or an author. */

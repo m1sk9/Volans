@@ -11,7 +11,11 @@ use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
 use volans::library::Library;
 use volans::scan::SETTLE_TIME;
+use volans::store::Scope;
 use volans::web::{self, Guard};
+
+const HIDE: &str = r#"{"hidden": true}"#;
+const SHOW: &str = r#"{"hidden": false}"#;
 
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
@@ -52,7 +56,7 @@ async fn the_log_has_neither_names_nor_ids_of_authors_nor_the_key() {
     library
         .rescan_at(SystemTime::now() + SETTLE_TIME * 2)
         .unwrap();
-    let author = library.authors().unwrap().remove(0);
+    let author = library.authors(Scope::All).unwrap().remove(0);
     let work = &author.works[0].id;
     let id = &author.id;
     let router = web::router(Arc::new(library), Guard::ThisMachine { port: 4870 });
@@ -71,7 +75,35 @@ async fn the_log_has_neither_names_nor_ids_of_authors_nor_the_key() {
         assert_eq!(response.status(), status);
     }
 
+    for (path, body, status) in [
+        (format!("/api/works/{work}/hidden"), HIDE, StatusCode::OK),
+        (format!("/api/authors/{id}/hidden"), HIDE, StatusCode::OK),
+        ("/hidden".to_owned(), "", StatusCode::OK),
+        ("/hidden/authors".to_owned(), "", StatusCode::OK),
+        (format!("/hidden/authors/{id}"), "", StatusCode::OK),
+        ("/hidden/issues".to_owned(), "", StatusCode::OK),
+        ("/api/rescan?hidden".to_owned(), "{}", StatusCode::SEE_OTHER),
+        (
+            "/api/works/Madeup/hidden".to_owned(),
+            HIDE,
+            StatusCode::NOT_FOUND,
+        ),
+        (format!("/api/authors/{id}/hidden"), SHOW, StatusCode::OK),
+    ] {
+        let method = if body.is_empty() { "GET" } else { "POST" };
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:4870")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+    }
+
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("/hidden/authors/{id}") && log.contains("/api/works/{id}/hidden"));
     assert!(log.contains("/authors/{id}") && log.contains("was damaged"));
     let key = fs::read(key).unwrap();
     let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
