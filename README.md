@@ -118,13 +118,11 @@ A book that is renamed and changed at the same time becomes a different book, wh
 
 Hiding is for tidiness, not for protection: a hidden book still opens at its own address, for everybody who may use Volans.
 
-**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. What you hide turns pale and stays until you press **Done**, so the same button can take it back. The books under **No author** can only be hidden one by one.
+**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Taking back an author leaves the books that were hidden before it hidden. The books under **No author** can only be hidden one by one.
 
 **Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
 
 A list that is open elsewhere shows the change once it is loaded again. Going back in the same browser always loads it again.
-
-The answer names what the request changed, as `{"works": [...], "folder": true}`. Sent back as `back` with the state before, as in `{"hidden": false, "back": {...}}`, it undoes only that: a book that was hidden before its author was stays hidden.
 
 ### Reading
 

@@ -1825,7 +1825,7 @@ async fn every_card_has_a_button_that_hides_or_shows_it() {
     assert_eq!(hide_buttons(&app.search("山").await), shown[1..]);
     for (url, hides) in [(&shown[1].0, true), (&whole, false)] {
         let response = app.post(url, json!({"hidden": hides})).await;
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
 

@@ -1,4 +1,4 @@
-import { Changes, labelOf, reportOf } from "./hiding.ts";
+import { type Changed, Changes, changedOf, labelOf, reportOf } from "./hiding.ts";
 
 const FOCUS = "volans.picked";
 const PATIENCE = 15_000;
@@ -9,6 +9,14 @@ const help = document.getElementById("help");
 const told = document.getElementById("told");
 const changes = new Changes(() => localStorage);
 const pending = new Map<string, Promise<void>>();
+/**
+ * What the last press of a button changed, for the next one to take back. Not
+ * the opposite request: showing an author again would show the books that were
+ * hidden before it.
+ */
+const answers = new Map<string, Changed>();
+/** The books that the button of their author turned with it. */
+const turned = new Map<HTMLElement, HTMLElement[]>();
 let isChanged = false;
 
 function setMode(on: boolean): void {
@@ -53,39 +61,58 @@ function setHidden(button: HTMLElement, isHidden: boolean): void {
   }
 }
 
-/** The author of this page, with all of its books. */
+/** The author of this page, with the books that change with it. */
 function setWhole(button: HTMLElement, isHidden: boolean): void {
   const list = button.closest("section")?.querySelector("ul");
   const isAway = button.toggleAttribute("data-away");
   button.textContent = labelOf(isHidden, isAway, "this author");
-  for (const book of list?.querySelectorAll<HTMLElement>(".put") ?? []) {
+  const books = [...(list?.querySelectorAll<HTMLElement>(".put") ?? [])];
+  // Taken back, only those: one that was hidden before the author still is.
+  const others = books.filter((book) => book.hasAttribute("data-hidden") !== isHidden);
+  for (const book of turned.get(button) ?? others) {
     setHidden(book, isHidden);
+  }
+  if (turned.has(button)) {
+    turned.delete(button);
+  } else {
+    turned.set(button, others);
   }
   if (list) {
     list.inert = isAway;
   }
 }
 
-async function ask(url: string, hidden: boolean): Promise<number> {
+interface Answer {
+  /** 0 without an answer. */
+  status: number;
+  changed: Changed | null;
+}
+
+async function ask(url: string, hidden: boolean, back?: Changed): Promise<Answer> {
   try {
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hidden }),
+      body: JSON.stringify({ hidden, back }),
       // Somebody may leave the page right after the press.
       keepalive: true,
       // Cloudflare Access sends whoever is no longer signed in to another site.
       redirect: "manual",
       signal: AbortSignal.timeout(PATIENCE),
     });
-    return response.type === "opaqueredirect" ? 302 : response.status;
+    if (response.type === "opaqueredirect") {
+      return { status: 302, changed: null };
+    }
+    const changed = response.ok ? changedOf(await response.json().catch(() => null)) : null;
+    return { status: response.status, changed };
   } catch {
-    return 0;
+    return { status: 0, changed: null };
   }
 }
 
 async function put(button: HTMLElement, url: string): Promise<void> {
   const hide = !button.hasAttribute("data-hidden");
+  const back = answers.get(url);
   // Before the answer too, which may come when this page is gone. Without one,
   // nobody knows whether it was done.
   isChanged = true;
@@ -93,15 +120,21 @@ async function put(button: HTMLElement, url: string): Promise<void> {
   for (const same of buttonsFor(url)) {
     same.setAttribute("aria-busy", "true");
   }
-  const status = await ask(url, hide);
+  const { status, changed } = await ask(url, hide, back);
   changes.mark();
+  if (status === 200) {
+    answers.delete(url);
+    if (!back && changed) {
+      answers.set(url, changed);
+    }
+  }
   for (const same of buttonsFor(url)) {
     same.removeAttribute("aria-busy");
-    if (status === 204) {
+    if (status === 200) {
       setHidden(same, hide);
     }
   }
-  tell(reportOf(button.dataset["name"] ?? "", hide, status), status !== 204);
+  tell(reportOf(button.dataset["name"] ?? "", hide, status), status !== 200);
 }
 
 document.addEventListener("click", (event) => {
