@@ -6,7 +6,7 @@ use crate::library::{self, Drawn, Library, THUMBNAIL_SHARES, Thumbnail, unix_sec
 use crate::natural::display_name;
 use crate::scan::IssueReason;
 use crate::search;
-use crate::store::{Change, Changed, Entry, Scope, Update};
+use crate::store::{Before, Change, Entry, Scope, Update};
 use crate::thumb::Size;
 use askama::Template;
 use axum::body::Bytes;
@@ -965,69 +965,86 @@ async fn save(
 #[serde(deny_unknown_fields)]
 struct HideBody {
     hidden: bool,
-    /// An earlier answer, to return what it names to `hidden` and nothing else.
-    back: Option<HiddenBody>,
+    /// From an earlier answer, to return to `hidden` all but what it kept.
+    back: Option<BackBody>,
 }
 
-/// What a request changed. Only IDs, and sent back as it is to take it back.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HiddenBody {
-    works: Vec<String>,
-    folder: bool,
+struct BackBody {
+    kept: Vec<String>,
+    rule: bool,
 }
 
-impl From<Changed> for HiddenBody {
-    fn from(Changed { works, folder }: Changed) -> Self {
-        Self { works, folder }
-    }
+/// How it was before. Only IDs, and `kept` and `rule` take it back.
+#[derive(Serialize)]
+struct BeforeBody {
+    changed: bool,
+    kept: Vec<String>,
+    rule: bool,
 }
 
-impl From<HiddenBody> for Changed {
-    fn from(HiddenBody { works, folder }: HiddenBody) -> Self {
-        Self { works, folder }
-    }
+/// The answer to hiding or showing, and none to taking that back.
+fn hidden_answer(before: Option<Before>, is_back: bool) -> Result<Response, Failure> {
+    let Before {
+        changed,
+        kept,
+        rule,
+    } = before.ok_or(NOT_FOUND)?;
+    Ok(if is_back {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(BeforeBody {
+            changed,
+            kept,
+            rule,
+        })
+        .into_response()
+    })
 }
 
 async fn hide_work(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
     Json(HideBody { hidden, back }): Json<HideBody>,
-) -> Result<Json<HiddenBody>, Failure> {
-    let back = back.map(Changed::from);
+) -> Result<Response, Failure> {
     // A book has no rule, and one of an author must not be reached from here.
-    if back.as_ref().is_some_and(|back| back.folder) {
+    if back.as_ref().is_some_and(|back| back.rule) {
         return Err(Failure(StatusCode::BAD_REQUEST));
     }
-    let changed = blocking(library, move |library| {
+    let is_back = back.is_some();
+    let before = blocking(library, move |library| {
         let mut store = library.store();
         Ok(match back {
-            Some(back) if store.details(&id)?.is_some() => {
-                store.take_back(&back, &[], hidden)?;
-                Some(Changed::default())
-            }
-            Some(_) => None,
+            Some(back) => store
+                .take_back(&id, hidden, &back.kept)?
+                .then(Before::default),
             None => store.set_hidden(&id, hidden)?,
         })
     })
     .await?;
-    changed.map(HiddenBody::from).map(Json).ok_or(NOT_FOUND)
+    hidden_answer(before, is_back)
 }
 
 async fn hide_author(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
     Json(HideBody { hidden, back }): Json<HideBody>,
-) -> Result<Json<HiddenBody>, Failure> {
+) -> Result<Response, Failure> {
     if library.is_no_author(&id) {
         return Err(Failure(StatusCode::BAD_REQUEST));
     }
-    let back = back.map(Changed::from);
-    let changed = blocking(library, move |library| {
+    let is_back = back.is_some();
+    let back = back.map(|BackBody { kept, rule }| Before {
+        changed: false,
+        kept,
+        rule,
+    });
+    let before = blocking(library, move |library| {
         library.set_author_hidden(&id, hidden, back.as_ref())
     })
     .await?;
-    changed.map(HiddenBody::from).map(Json).ok_or(NOT_FOUND)
+    hidden_answer(before, is_back)
 }
 
 #[derive(Deserialize)]

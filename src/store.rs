@@ -190,13 +190,17 @@ pub enum Update {
     PageOutOfRange,
 }
 
-/// What hiding or showing has changed, for taking it back.
+/// How a work or a folder was before it was hidden or shown, for taking that
+/// back. Not the works that changed: a scan in between may find more of them,
+/// and those have to return too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Changed {
-    /// The IDs of the works that are now in the other state.
-    pub works: Vec<String>,
-    /// Whether the rule of the folder was added or removed.
-    pub folder: bool,
+pub struct Before {
+    /// Whether anything is different now.
+    pub changed: bool,
+    /// The IDs of the works it could have changed and left as they were.
+    pub kept: Vec<String>,
+    /// Whether the folder had its rule.
+    pub rule: bool,
 }
 
 pub struct Store {
@@ -642,43 +646,76 @@ impl Store {
     }
 
     /// `None` when there is no such work.
-    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> Result<Option<Changed>> {
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> Result<Option<Before>> {
         let Some(details) = self.details(id)? else {
             return Ok(None);
         };
-        let mut changed = Changed::default();
-        if details.hidden != hidden {
-            let transaction = self.connection.transaction()?;
+        let transaction = self.connection.transaction()?;
+        let scope = format!("SELECT id FROM works WHERE {SAME}");
+        let mut kept = ids(&transaction, &scope, params![id])?;
+        let changed = details.hidden != hidden;
+        if changed {
             transaction.execute(
                 "UPDATE works SET hidden = ?2 WHERE id = ?1",
                 params![id, hidden],
             )?;
-            changed.works.push(id.to_owned());
+            let mut works = vec![id.to_owned()];
             if !hidden {
-                changed
-                    .works
-                    .extend(show_originals(&transaction, "id = ?1", params![id])?);
+                works.extend(show_originals(&transaction, "id = ?1", params![id])?);
             }
+            kept.retain(|id| !works.contains(id));
             transaction.commit()?;
         }
-        Ok(Some(changed))
+        Ok(Some(Before {
+            changed,
+            kept,
+            rule: false,
+        }))
     }
 
-    /// Returns what `set_hidden` or `set_folder_hidden` changed to `hidden`, the
-    /// state before. Not the opposite call: showing an author again would show
-    /// the books that were hidden one by one before it was hidden.
-    pub fn take_back(&mut self, changed: &Changed, folder: &[u8], hidden: bool) -> Result<()> {
+    /// Returns a work and those with its content to `hidden`, but for those
+    /// that `set_hidden` `kept`. `false` when there is no such work; one that is
+    /// missing is enough.
+    pub fn take_back(&mut self, id: &str, hidden: bool, kept: &[String]) -> Result<bool> {
         let transaction = self.connection.transaction()?;
-        for id in &changed.works {
-            transaction.execute(
-                "UPDATE works SET hidden = ?2 WHERE id = ?1 AND hidden <> ?2",
+        let is_known = transaction
+            .query_row("SELECT 1 FROM works WHERE id = ?1", params![id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if is_known {
+            let works = ids(
+                &transaction,
+                &format!("SELECT id FROM works WHERE hidden <> ?2 AND {SAME}"),
                 params![id, hidden],
             )?;
+            if set_but(&transaction, works, kept, hidden)? {
+                transaction.commit()?;
+            }
         }
-        if changed.folder {
-            set_rule(&transaction, folder, hidden)?;
+        Ok(is_known)
+    }
+
+    /// Returns a folder to `hidden` and to the rule it had, but for the works
+    /// that `set_folder_hidden` `kept`. Not the opposite call: showing an author
+    /// again would show the books that were hidden one by one before.
+    pub fn take_folder_back(&mut self, folder: &[u8], hidden: bool, before: &Before) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let inside = [folder, b"/"].concat();
+        // Showing reached the missing originals outside the folder as well.
+        let scope = if hidden {
+            sharing(true)
+        } else {
+            INSIDE.to_owned()
+        };
+        let works = ids(
+            &transaction,
+            &format!("SELECT id FROM works WHERE hidden <> ?3 AND {scope}"),
+            params![folder, inside, hidden],
+        )?;
+        let is_set = set_but(&transaction, works, &before.kept, hidden)?;
+        if set_rule(&transaction, folder, before.rule)? || is_set {
+            transaction.commit()?;
         }
-        transaction.commit()?;
         Ok(())
     }
 
@@ -691,11 +728,20 @@ impl Store {
 
     /// Hides or shows a topmost folder with every work in it, including those
     /// that are missing and may come back.
-    pub fn set_folder_hidden(&mut self, folder: &[u8], hidden: bool) -> Result<Changed> {
+    pub fn set_folder_hidden(&mut self, folder: &[u8], hidden: bool) -> Result<Before> {
         let transaction = self.connection.transaction()?;
-        let is_new = set_rule(&transaction, folder, hidden)?;
-        const INSIDE: &str = "(substr(path, 1, length(?2)) = ?2 OR (path = ?1 AND kind <> 'pdf'))";
         let inside = [folder, b"/"].concat();
+        let scope = if hidden {
+            INSIDE.to_owned()
+        } else {
+            sharing(false)
+        };
+        let mut kept = ids(
+            &transaction,
+            &format!("SELECT id FROM works WHERE {scope}"),
+            params![folder, inside],
+        )?;
+        let is_new = set_rule(&transaction, folder, hidden)?;
         let mut works = ids(
             &transaction,
             &format!("UPDATE works SET hidden = ?3 WHERE hidden <> ?3 AND {INSIDE} RETURNING id"),
@@ -709,9 +755,12 @@ impl Store {
             )?);
         }
         transaction.commit()?;
-        Ok(Changed {
-            works,
-            folder: is_new,
+        let works: HashSet<_> = works.into_iter().collect();
+        kept.retain(|id| !works.contains(id));
+        Ok(Before {
+            changed: is_new || !works.is_empty(),
+            kept,
+            rule: is_new != hidden,
         })
     }
 
@@ -743,6 +792,26 @@ impl Store {
     }
 }
 
+/// The works with the content of the work `?1`, and that work.
+const SAME: &str = "(id = ?1 OR fingerprint = (SELECT fingerprint FROM works WHERE id = ?1))";
+
+/// The works in the folder `?1`, whose path with a slash is `?2`.
+const INSIDE: &str = "(substr(path, 1, length(?2)) = ?2 OR (path = ?1 AND kind <> 'pdf'))";
+
+/// The works in a folder and those with the content of one that is there:
+/// all that showing concerns, or only the missing ones, which it reaches.
+fn sharing(only_missing: bool) -> String {
+    let missing = if only_missing {
+        "missing_since IS NOT NULL AND "
+    } else {
+        ""
+    };
+    format!(
+        "({INSIDE} OR ({missing}fingerprint IN
+             (SELECT fingerprint FROM works WHERE missing_since IS NULL AND {INSIDE})))"
+    )
+}
+
 /// Shows the missing works with the content of those shown again. Nobody can
 /// reach them, and a hidden one would hide its copy at the next rename.
 fn show_originals(
@@ -750,16 +819,38 @@ fn show_originals(
     shown: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<String>> {
+    // Only the content of what is there: that of a missing work would show a
+    // hidden book of another author that has nothing to do with this one.
     ids(
         transaction,
         &format!(
             "UPDATE works SET hidden = 0
              WHERE hidden = 1 AND missing_since IS NOT NULL
-               AND fingerprint IN (SELECT fingerprint FROM works WHERE {shown})
+               AND fingerprint IN
+                   (SELECT fingerprint FROM works WHERE missing_since IS NULL AND {shown})
              RETURNING id"
         ),
         params,
     )
+}
+
+/// Sets `works` to `hidden` but for those in `kept`, and tells whether any was.
+fn set_but(
+    transaction: &Transaction,
+    works: Vec<String>,
+    kept: &[String],
+    hidden: bool,
+) -> Result<bool> {
+    let kept: HashSet<&str> = kept.iter().map(String::as_str).collect();
+    let mut is_set = false;
+    for id in works.iter().filter(|id| !kept.contains(id.as_str())) {
+        transaction.execute(
+            "UPDATE works SET hidden = ?2 WHERE id = ?1",
+            params![id, hidden],
+        )?;
+        is_set = true;
+    }
+    Ok(is_set)
 }
 
 /// The IDs that a statement returns.
@@ -1480,65 +1571,160 @@ mod tests {
         }
     }
 
+    fn hidden_paths(store: &Store) -> Vec<String> {
+        let mut statement = store
+            .connection
+            .prepare("SELECT path FROM works WHERE hidden = 1 ORDER BY path")
+            .unwrap();
+        let paths = statement
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .unwrap();
+        paths
+            .map(|path| String::from_utf8(path.unwrap()).unwrap())
+            .collect()
+    }
+
     #[test]
-    fn taking_back_a_hidden_author_leaves_what_was_hidden_before() {
+    fn taking_back_a_hidden_author_shows_all_but_what_was_hidden_before() {
         let (_data, mut store) = open();
         let works = vec![work("a/x", 1), work("a/y", 2), work("b/z", 3)];
-        store.apply_scan(&scan(works), 1).unwrap();
-        let before = id_at(&store, "a/x").unwrap();
-        store.set_hidden(&before, true).unwrap();
+        store.apply_scan(&scan(works.clone()), 1).unwrap();
+        let kept = id_at(&store, "a/x").unwrap();
+        store.set_hidden(&kept, true).unwrap();
 
-        let changed = store.set_folder_hidden(b"a", true).unwrap();
-        assert_eq!(changed.works, [id_at(&store, "a/y").unwrap()]);
-        assert!(changed.folder);
-        store.take_back(&changed, b"a", false).unwrap();
+        let before = store.set_folder_hidden(b"a", true).unwrap();
+        assert_eq!(
+            before,
+            Before {
+                changed: true,
+                kept: vec![kept],
+                rule: false
+            }
+        );
+        let found = [works, vec![work("a/new", 4)]].concat();
+        store.apply_scan(&scan(found), 2).unwrap();
+        assert_eq!(hidden_paths(&store), ["a/new", "a/x", "a/y"]);
+        store.take_folder_back(b"a", false, &before).unwrap();
 
-        assert_eq!(paths(&store, Scope::Hidden), ["a/x"]);
+        assert_eq!(hidden_paths(&store), ["a/x"]);
         assert!(folders(&store).is_empty());
     }
 
     #[test]
-    fn taking_back_a_shown_author_hides_it_again_but_for_what_was_shown_before() {
+    fn taking_back_a_shown_author_hides_all_but_what_was_shown_before() {
         let (_data, mut store) = open();
-        store
-            .apply_scan(&scan(vec![work("a/x", 1), work("a/y", 2)]), 1)
-            .unwrap();
+        let works = vec![work("a/x", 1), work("a/y", 2)];
+        store.apply_scan(&scan(works.clone()), 1).unwrap();
         store.set_folder_hidden(b"a", true).unwrap();
         let shown = id_at(&store, "a/x").unwrap();
         store.set_hidden(&shown, false).unwrap();
 
-        let changed = store.set_folder_hidden(b"a", false).unwrap();
-        store.take_back(&changed, b"a", true).unwrap();
+        let before = store.set_folder_hidden(b"a", false).unwrap();
+        assert_eq!(
+            before,
+            Before {
+                changed: true,
+                kept: vec![shown],
+                rule: true
+            }
+        );
+        let found = [works, vec![work("a/new", 4)]].concat();
+        store.apply_scan(&scan(found), 2).unwrap();
+        assert_eq!(paths(&store, Scope::Shown), ["a/new", "a/x", "a/y"]);
+        store.take_folder_back(b"a", true, &before).unwrap();
 
         assert_eq!(paths(&store, Scope::Shown), ["a/x"]);
-        assert_eq!(paths(&store, Scope::Hidden), ["a/y"]);
+        assert_eq!(hidden_paths(&store), ["a/new", "a/y"]);
         assert_eq!(folders(&store), ["a"]);
     }
 
     #[test]
-    fn taking_back_a_shown_book_hides_its_missing_original_again() {
+    fn taking_back_a_shown_author_hides_the_missing_originals_it_showed_and_no_others() {
+        let (_data, mut store) = open();
+        let all = vec![work("a/x", 1), work("b/x", 1), work("c/x", 1)];
+        store.apply_scan(&scan(all), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        let original = id_at(&store, "b/x").unwrap();
+        store.set_hidden(&original, true).unwrap();
+
+        let before = store.set_folder_hidden(b"a", false).unwrap();
+        store.apply_scan(&scan(vec![work("a/x", 1)]), 2).unwrap();
+        store.take_folder_back(b"a", true, &before).unwrap();
+        // `b/x` was there and stayed hidden, `c/x` was shown before.
+        assert_eq!(hidden_paths(&store), ["a/x", "b/x"]);
+    }
+
+    #[test]
+    fn taking_back_a_shown_book_hides_its_missing_original_and_a_copy_found_since() {
         let (_data, mut store) = open();
         store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
         let original = id_at(&store, "a/x").unwrap();
         store.set_hidden(&original, true).unwrap();
-        store.apply_scan(&scan(vec![work("b/copy", 1)]), 2).unwrap();
-        store
-            .apply_scan(&scan(vec![work("b/copy", 1), work("c/other", 1)]), 3)
-            .unwrap();
-        let hidden = |store: &Store| -> i64 {
-            let count = "SELECT COUNT(*) FROM works WHERE hidden = 1";
-            store
-                .connection
-                .query_row(count, [], |row| row.get(0))
-                .unwrap()
-        };
-        let all = hidden(&store);
-        let copy = id_at(&store, "c/other").unwrap();
+        let both = vec![work("a/x", 1), work("b/copy", 1), work("c/other", 2)];
+        store.apply_scan(&scan(both), 2).unwrap();
+        let there = vec![work("b/copy", 1), work("c/other", 2)];
+        store.apply_scan(&scan(there.clone()), 3).unwrap();
+        assert_eq!(hidden_paths(&store), ["a/x", "b/copy"]);
+        let copy = id_at(&store, "b/copy").unwrap();
 
-        let changed = store.set_hidden(&copy, false).unwrap().unwrap();
-        store.take_back(&changed, b"", true).unwrap();
+        let before = store.set_hidden(&copy, false).unwrap().unwrap();
+        assert!(before.changed && before.kept.is_empty());
+        assert!(hidden_paths(&store).is_empty());
+        // The first takes the place of the original, the second is new.
+        let found = [there, vec![work("d/new", 1), work("e/new", 1)]].concat();
+        store.apply_scan(&scan(found), 4).unwrap();
+        assert!(store.take_back(&copy, true, &before.kept).unwrap());
 
-        assert_eq!(hidden(&store), all);
+        assert_eq!(hidden_paths(&store), ["b/copy", "d/new", "e/new"]);
+    }
+
+    #[test]
+    fn taking_back_a_hidden_book_shows_a_copy_found_since_but_not_one_hidden_since() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("b/same", 1)];
+        store.apply_scan(&scan(works.clone()), 1).unwrap();
+        let id = id_at(&store, "a/x").unwrap();
+        let same = id_at(&store, "b/same").unwrap();
+
+        let before = store.set_hidden(&id, true).unwrap().unwrap();
+        assert_eq!(before.kept, std::slice::from_ref(&same));
+        let found = [works, vec![work("c/new", 1)]].concat();
+        store.apply_scan(&scan(found), 2).unwrap();
+        store.set_hidden(&same, true).unwrap();
+        assert_eq!(hidden_paths(&store), ["a/x", "b/same", "c/new"]);
+        assert!(store.take_back(&id, false, &before.kept).unwrap());
+
+        assert_eq!(hidden_paths(&store), ["b/same"]);
+    }
+
+    #[test]
+    fn a_book_that_is_missing_can_be_taken_back_and_an_unknown_one_cannot() {
+        let (_data, mut store) = open();
+        store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
+        let id = id_at(&store, "a/x").unwrap();
+        store.set_hidden(&id, true).unwrap();
+        let before = store.set_hidden(&id, false).unwrap().unwrap();
+        store.apply_scan(&scan(Vec::new()), 2).unwrap();
+
+        assert!(store.set_hidden(&id, true).unwrap().is_none());
+        assert!(store.take_back(&id, true, &before.kept).unwrap());
+        assert_eq!(hidden_paths(&store), ["a/x"]);
+        assert!(!store.take_back("none", true, &[]).unwrap());
+    }
+
+    #[test]
+    fn showing_an_author_leaves_a_hidden_book_elsewhere_with_the_content_of_a_missing_one() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/gone", 1), work("a/x", 2), work("c/s", 1)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        let elsewhere = id_at(&store, "c/s").unwrap();
+        store.set_hidden(&elsewhere, true).unwrap();
+        store.apply_scan(&scan(vec![work("a/x", 2)]), 2).unwrap();
+
+        store.set_folder_hidden(b"a", true).unwrap();
+        store.set_folder_hidden(b"a", false).unwrap();
+
+        assert_eq!(hidden_paths(&store), ["c/s"]);
     }
 
     #[test]
@@ -1547,28 +1733,23 @@ mod tests {
         store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
         let id = id_at(&store, "a/x").unwrap();
         store.set_folder_hidden(b"a", true).unwrap();
-        let before = store.connection.total_changes();
+        let writes = store.connection.total_changes();
+        let before = |rule| Before {
+            changed: false,
+            kept: vec![id.clone()],
+            rule,
+        };
 
-        assert_eq!(
-            store.set_hidden(&id, true).unwrap(),
-            Some(Changed::default())
+        assert_eq!(store.set_hidden(&id, true).unwrap(), Some(before(false)));
+        assert_eq!(store.set_folder_hidden(b"a", true).unwrap(), before(true));
+        store.take_folder_back(b"a", false, &before(true)).unwrap();
+        assert!(
+            store
+                .take_back(&id, false, std::slice::from_ref(&id))
+                .unwrap()
         );
-        assert_eq!(
-            store.set_folder_hidden(b"a", true).unwrap(),
-            Changed::default()
-        );
-        store
-            .take_back(
-                &Changed {
-                    works: vec![id],
-                    folder: true,
-                },
-                b"a",
-                true,
-            )
-            .unwrap();
 
-        assert_eq!(store.connection.total_changes(), before);
+        assert_eq!(store.connection.total_changes(), writes);
     }
 
     #[test]

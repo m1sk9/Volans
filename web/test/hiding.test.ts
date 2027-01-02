@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Changes, Line, authorOn, changedOf, labelOf, reportOf } from "../src/hiding.ts";
+import {
+  Changes,
+  Line,
+  authorOn,
+  backOf,
+  beforeOf,
+  bookOf,
+  canOutlive,
+  labelOf,
+  reportOf,
+} from "../src/hiding.ts";
 
 function browser() {
   const values = new Map<string, string>();
@@ -47,10 +57,11 @@ test("a button says what it does next and whether that takes something back", ()
 test("only the answer of a change that was made counts as done", () => {
   assert.equal(reportOf("Sea", true, 200), "Hidden: “Sea”");
   assert.equal(reportOf("Sea", false, 200), "Shown again: “Sea”");
+  assert.equal(reportOf("Sea", false, 204), "Shown again: “Sea”");
   for (const [status, reason] of [
     [0, "server"],
     [500, "server"],
-    [204, "server"],
+    [422, "server"],
     [302, "sign-in"],
     [403, "sign-in"],
     [404, "no longer"],
@@ -69,7 +80,7 @@ test("the author of a book leads to the side where the book is", () => {
 });
 
 test("a failure does not name the book", () => {
-  for (const status of [0, 204, 302, 403, 404, 500]) {
+  for (const status of [0, 302, 403, 404, 422, 500]) {
     assert.equal(reportOf("Sea", true, status).includes("Sea"), false);
     assert.equal(reportOf("Sea", false, status).startsWith("Failed to show."), true);
   }
@@ -102,11 +113,48 @@ test("a job that fails does not hold up the next one", async () => {
   assert.equal(line.isBusy, false);
 });
 
-test("only an answer that names what was changed can be sent back", () => {
-  const changed = { works: ["a", "b"], folder: true };
-  assert.deepEqual(changedOf({ ...changed, more: 1 }), changed);
-  assert.deepEqual(changedOf({ works: [], folder: false }), { works: [], folder: false });
-  for (const answer of [null, "", [], {}, { works: ["a"] }, { works: [1], folder: true }, { works: "a", folder: true }]) {
-    assert.equal(changedOf(answer), null);
+test("only an answer that tells how it was before is read", () => {
+  const before = { changed: true, kept: ["a", "b"], rule: true };
+  assert.deepEqual(beforeOf({ ...before, more: 1 }), before);
+  for (const answer of [
+    null,
+    "",
+    [],
+    {},
+    { changed: true, kept: ["a"] },
+    { changed: true, kept: [1], rule: true },
+    { changed: true, kept: "a", rule: true },
+    { changed: 1, kept: [], rule: true },
+    { works: [], folder: false },
+  ]) {
+    assert.equal(beforeOf(answer), null);
   }
+});
+
+test("a request that changed something is taken back with what it kept", () => {
+  assert.deepEqual(backOf({ changed: true, kept: ["a"], rule: true }), { kept: ["a"], rule: true });
+  assert.deepEqual(backOf({ changed: true, kept: [], rule: false }), { kept: [], rule: false });
+});
+
+test("a request that changed nothing, or was not answered, is followed by the opposite one", () => {
+  assert.equal(backOf({ changed: false, kept: ["a", "b"], rule: true }), undefined);
+  assert.equal(backOf({ changed: false, kept: [], rule: false }), undefined);
+  assert.equal(backOf(null), undefined);
+  assert.equal(backOf(undefined), undefined);
+});
+
+test("the button of a book names its ID and that of an author does not", () => {
+  assert.equal(bookOf("/api/works/0a1b/hidden"), "0a1b");
+  assert.equal(bookOf("/api/authors/0a1b/hidden"), null);
+  assert.equal(bookOf("/api/works/0a1b/hidden/more"), null);
+  assert.equal(bookOf(""), null);
+});
+
+test("a request too large to outlive the page is sent as an ordinary one", () => {
+  const body = (books: number) =>
+    JSON.stringify({ hidden: false, back: { kept: Array<string>(books).fill("0".repeat(32)), rule: true } });
+  assert.equal(canOutlive(body(0)), true);
+  assert.equal(canOutlive(body(1500)), true);
+  assert.equal(canOutlive(body(1900)), false);
+  assert.equal(canOutlive("本".repeat(25_000)), false);
 });
