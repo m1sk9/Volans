@@ -1652,7 +1652,7 @@ async fn a_hidden_author_without_books_can_still_be_shown_again() {
 
     assert!(app.html("/hidden/authors").await.contains("0 books"));
     let page = app.html(&format!("/hidden{author}")).await;
-    assert!(page.contains("No books in this folder now."));
+    assert!(page.contains("No hidden books in this folder now."));
     app.set_hidden(&author, false).await;
     assert!(!app.html("/hidden/authors").await.contains("架空"));
     let path = format!("/api{author}/hidden");
@@ -1863,4 +1863,37 @@ async fn the_way_to_hidden_books_looks_the_same_whether_there_are_any() {
         assert!(tabs.contains("<a href=\"/\">Books</a>"), "{path}");
         assert!(tabs.contains("<a href=\"/authors\">Authors</a>"), "{path}");
     }
+}
+
+#[tokio::test]
+async fn a_hidden_book_copied_before_it_is_removed_never_shows() {
+    let app = App::new();
+    app.add_book("架空/秘密");
+    app.hide("架空/秘密").await;
+
+    app.add_book("別の棚/秘密");
+    assert!(!app.shown_pages("秘密").await.contains("秘密"));
+    fs::remove_dir_all(app.root.path().join("架空")).unwrap();
+    app.rescan();
+    assert!(!app.shown_pages("秘密").await.contains("秘密"));
+    assert!(app.html("/hidden").await.contains("秘密"));
+}
+
+#[tokio::test]
+async fn skipped_items_are_counted_on_their_own_side() {
+    let app = App::new();
+    app.add_book("架空/一巻");
+    let author = app.author_id("架空");
+    app.set_hidden(&format!("/authors/{author}"), true).await;
+    for path in ["架空/二巻", "新刊", "新刊二"] {
+        let folder = app.root.path().join(path);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("1.png"), picture(30, 40)).unwrap();
+    }
+    // All files are recent, so the known books are skipped too.
+    let summary = app.library.rescan_at(SystemTime::now()).unwrap();
+
+    assert_eq!(summary.deferred, 5);
+    assert!(app.html("/").await.contains("Skipped 3 items"));
+    assert!(app.html("/hidden").await.contains("Skipped 2 items"));
 }

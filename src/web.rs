@@ -470,12 +470,10 @@ async fn hidden_index(State(library): State<Arc<Library>>) -> Result<Html<String
 
 async fn list_works(library: Arc<Library>, side: Side) -> Result<Html<String>, Failure> {
     let (mut entries, issues, deferred) = blocking(library.clone(), move |library| {
-        Ok((
-            library.works(side.scope())?,
-            // Not the number in the summary, which counts those of hidden books.
-            library.store().issues(side.scope())?.len(),
-            library.summary().deferred,
-        ))
+        // Not the numbers in the summary, which count those of hidden books.
+        let deferred = library.deferred(side.scope())?;
+        let issues = library.store().issues(side.scope())?.len();
+        Ok((library.works(side.scope())?, issues, deferred))
     })
     .await?;
     let card = |entry: &Entry| Card::new(&library, entry, Origin::Books, &[]);

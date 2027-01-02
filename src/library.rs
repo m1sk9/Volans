@@ -102,6 +102,8 @@ pub struct Library {
     drawn: Mutex<HashMap<String, Option<Size>>>,
     store: Mutex<Store>,
     summary: Mutex<Summary>,
+    /// What the last scan skipped because it may still be copying.
+    deferred: Mutex<Vec<Vec<u8>>>,
     scanning: Mutex<()>,
 }
 
@@ -125,6 +127,7 @@ impl Library {
             drawn: Mutex::default(),
             store: Mutex::new(store),
             summary: Mutex::default(),
+            deferred: Mutex::default(),
             scanning: Mutex::default(),
         })
     }
@@ -135,6 +138,12 @@ impl Library {
 
     pub fn summary(&self) -> Summary {
         *lock(&self.summary)
+    }
+
+    /// How much the last scan skipped because it may still be copying.
+    pub fn deferred(&self, scope: Scope) -> Result<usize, Error> {
+        let deferred = lock(&self.deferred).clone();
+        Ok(self.store().count_within(scope, &deferred)?)
     }
 
     /// The works in the library, in no order.
@@ -225,6 +234,7 @@ impl Library {
             changed,
         };
         *lock(&self.summary) = summary;
+        *lock(&self.deferred) = scan.deferred;
         if changed {
             *lock(&self.index) = None;
         }

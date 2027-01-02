@@ -14,7 +14,7 @@
         {% if let Some(put) = &put %}<button type="button" class="put whole" data-put="{{ put }}" data-name="{{ name }}"{% if tab.side.is_hidden() %} data-hidden{% endif %}>{% if tab.side.is_hidden() %}Show{% else %}Hide{% endif %} this author</button>{% endif %}
       </div>
       {% if works.is_empty() %}
-      <p>No books in this folder now. Books added to it later will be hidden.</p>
+      <p>No hidden books in this folder now. Books added to it later will be hidden.</p>
       {% else %}
       <ul class="hang">
         {% for work in works %}{% include "card.html" %}{% endfor %}
