@@ -200,10 +200,15 @@ impl App {
     }
 
     /// `path` is the page of a book or an author.
-    async fn set_hidden(&self, path: &str, hidden: bool) {
-        let path = format!("/api{path}/hidden");
-        let response = self.post(&path, json!({"hidden": hidden})).await;
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    async fn set_hidden(&self, path: &str, hidden: bool) -> Value {
+        self.put(path, json!({"hidden": hidden})).await
+    }
+
+    /// Returns what the answer says was changed.
+    async fn put(&self, path: &str, change: Value) -> Value {
+        let response = self.post(&format!("/api{path}/hidden"), change).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&body(response).await).unwrap()
     }
 
     /// Everything the shown side says, one page after another.
@@ -1776,7 +1781,7 @@ async fn hiding_while_searching_and_scanning_does_not_get_stuck() {
         for round in 0..50 {
             let hidden = round % 2 == 0;
             library.store().set_hidden(id, hidden).unwrap();
-            library.set_author_hidden(author, hidden).unwrap();
+            library.set_author_hidden(author, hidden, None).unwrap();
         }
     });
 }
@@ -1896,4 +1901,76 @@ async fn skipped_items_are_counted_on_their_own_side() {
     assert_eq!(summary.deferred, 5);
     assert!(app.html("/").await.contains("Skipped 3 items"));
     assert!(app.html("/hidden").await.contains("Skipped 2 items"));
+}
+
+#[tokio::test]
+async fn taking_back_a_hidden_author_keeps_the_book_hidden_before_it() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.add_book("架空/山の本");
+    let author = app.author("架空").await;
+    let sea = app.hide("架空/海の本").await;
+
+    let changed = app.set_hidden(&author, true).await;
+    assert_eq!(
+        changed,
+        json!({"works": [app.id_at("架空/山の本")], "folder": true})
+    );
+    let again = app.set_hidden(&author, true).await;
+    assert_eq!(again, json!({"works": [], "folder": false}));
+    app.put(&author, json!({"hidden": false, "back": changed}))
+        .await;
+
+    let shown = app.html("/").await;
+    assert!(shown.contains("山の本") && !shown.contains("海の本"));
+    assert!(app.html("/hidden").await.contains(&sea));
+    assert!(app.library.store().hidden_folders().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn taking_back_a_shown_author_keeps_the_book_shown_before_it() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.add_book("架空/山の本");
+    let author = app.author("架空").await;
+    app.set_hidden(&author, true).await;
+    let sea = app.id_at("架空/海の本");
+    let one = app.set_hidden(&format!("/works/{sea}"), false).await;
+    assert_eq!(one, json!({"works": [sea], "folder": false}));
+
+    let changed = app.set_hidden(&author, false).await;
+    app.put(&author, json!({"hidden": true, "back": changed}))
+        .await;
+
+    let shown = app.html("/").await;
+    assert!(shown.contains("海の本") && !shown.contains("山の本"));
+    let folders = app.library.store().hidden_folders().unwrap();
+    assert_eq!(folders, ["架空".as_bytes()]);
+}
+
+#[tokio::test]
+async fn taking_back_is_refused_for_unknown_books_and_rules_through_a_book() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let id = app.id_at("架空/海の本");
+    for (path, body, status) in [
+        (
+            "/api/works/none/hidden".to_owned(),
+            json!({"hidden": true, "back": {"works": [id], "folder": false}}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/works/{id}/hidden"),
+            json!({"hidden": true, "back": {"works": [id], "folder": true}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/api/works/{id}/hidden"),
+            json!({"hidden": true, "back": {"works": [id]}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(app.post(&path, body).await.status(), status);
+    }
+    assert!(app.html("/").await.contains("海の本"));
 }

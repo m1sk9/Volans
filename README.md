@@ -106,7 +106,8 @@ Searches the names of books, folders and files. Words separated by spaces must a
 A hidden book, or every book of a hidden author, is only under **Hidden**. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
 
 - Keeps a book hidden when it is renamed, moved, changed or away for a while
-- Hides a copy of a hidden book too, as it may be on the way to another folder; show the copy to have it in the lists
+- Hides a copy of a hidden book too, as it may be on the way to another folder; show the copy to have it in the lists. The same goes for a book with the same content that was already there, once it is renamed or moved
+- Shows the original too, if it was missing while you showed the copy and comes back later
 - Hides the books added or moved to the folder of a hidden author later, from the scan that finds them
 - Shows a single book of a hidden author again when you ask for it, and keeps it shown until it leaves the folder or is away for a while
 - Shows all books of an author when the author is shown again, even those hidden one by one before
@@ -122,6 +123,8 @@ Hiding is for tidiness, not for protection: a hidden book still opens at its own
 **Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
 
 A list that is open elsewhere shows the change once it is loaded again. Going back in the same browser always loads it again.
+
+The answer names what the request changed, as `{"works": [...], "folder": true}`. Sent back as `back` with the state before, as in `{"hidden": false, "back": {...}}`, it undoes only that: a book that was hidden before its author was stays hidden.
 
 ### Reading
 
