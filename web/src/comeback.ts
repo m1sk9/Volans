@@ -63,7 +63,7 @@ export function placeOfList(list: HTMLElement): Place {
     return { ...placeAt(list, null, ""), scroll: 0 };
   }
   // Not a card under "Continue reading", where reading changes the order.
-  const cards = scrollY > 0 ? [...list.querySelectorAll("section:not(.resume) li")] : [];
+  const cards = scrollY > 0 ? [...list.querySelectorAll("section:not(.resume) li:not(.away)")] : [];
   const card = cards.find((card) => card.getBoundingClientRect().bottom > 0);
   const isInSight = card && card.getBoundingClientRect().top < innerHeight;
   return placeAt(list, isInSight ? card : null, "");

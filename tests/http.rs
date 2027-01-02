@@ -1780,3 +1780,87 @@ async fn hiding_while_searching_and_scanning_does_not_get_stuck() {
         }
     });
 }
+
+/// The URLs of the buttons that hide or show, and what they do.
+fn hide_buttons(page: &str) -> Vec<(String, bool)> {
+    page.split("data-put=\"")
+        .skip(1)
+        .map(|rest| {
+            let (url, rest) = rest.split_once('"').unwrap();
+            let (rest, _) = rest.split_once('>').unwrap();
+            (url.to_owned(), rest.contains(" data-hidden"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_card_has_a_button_that_hides_or_shows_it() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    app.add_book("架空/山の本");
+    let sea = app.hide("架空/海の本").await;
+    let mountain = app.id_at("架空/山の本");
+    let author = app.author_id("架空/海の本");
+    let work = |id: &str| format!("/api/works/{id}/hidden");
+    let whole = format!("/api/authors/{author}/hidden");
+
+    let page = format!("/authors/{author}");
+    let shown = [(whole.clone(), false), (work(&mountain), false)];
+    assert_eq!(hide_buttons(&app.html(&page).await), shown);
+    let hidden = [(whole.clone(), true), (work(&sea), true)];
+    let html = app.html(&format!("/hidden{page}")).await;
+    assert_eq!(hide_buttons(&html), hidden);
+    assert!(html.contains("data-up=\"/hidden/authors\""));
+    assert_eq!(hide_buttons(&app.html("/hidden").await), hidden[1..]);
+    assert_eq!(
+        hide_buttons(&app.html("/hidden/authors").await),
+        hidden[..1]
+    );
+    assert!(hide_buttons(&app.html("/").await).contains(&shown[1]));
+    assert_eq!(hide_buttons(&app.search("山").await), shown[1..]);
+    for (url, hides) in [(&shown[1].0, true), (&whole, false)] {
+        let response = app.post(url, json!({"hidden": hides})).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+}
+
+#[tokio::test]
+async fn books_without_an_author_are_hidden_only_one_by_one() {
+    let app = App::new();
+    let pdf = app.add_pdf("a.pdf", &pdf_body());
+    let none = app.library.author_id(b"a.pdf", true);
+    assert!(!app.html("/authors").await.contains(&format!("/{none}/hid")));
+    let page = app.html(&format!("/authors/{none}")).await;
+    let button = (format!("/api/works/{pdf}/hidden"), false);
+    assert_eq!(hide_buttons(&page), [button]);
+    assert!(!page.contains("whole author"));
+}
+
+#[tokio::test]
+async fn the_way_to_hidden_books_looks_the_same_whether_there_are_any() {
+    let app = App::new();
+    app.add_book("架空/海の本");
+    let tabs = async |path: &str| {
+        let html = app.html(path).await;
+        between(&html, "<div class=\"tabs\">", "<main>").remove(0)
+    };
+    let before = tabs("/").await;
+    assert!(before.contains("id=\"to-hidden\">Hidden</a>") && before.contains("<dialog"));
+    app.hide("架空/海の本").await;
+    assert_eq!(tabs("/").await, before);
+
+    let author = app.author_id("架空/海の本");
+    for path in [
+        "/hidden",
+        "/hidden/authors",
+        &format!("/hidden/authors/{author}"),
+    ] {
+        let tabs = tabs(path).await;
+        assert!(
+            !tabs.contains("<dialog") && !tabs.contains("to-hidden"),
+            "{path}"
+        );
+        assert!(tabs.contains("<a href=\"/\">Books</a>"), "{path}");
+        assert!(tabs.contains("<a href=\"/authors\">Authors</a>"), "{path}");
+    }
+}
