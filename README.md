@@ -126,6 +126,7 @@ Hiding is for tidiness, not for protection: a hidden book still opens at its own
 
 - Is off at first, and stays as it is while you change the words, when you return from a book or an author to the results, and when you rescan or press **Done**
 - Goes off when the search ends, with `Esc`, an empty box or another list, and when you reload the page, also to sign in again
+- Comes back with the results of a book: after you took it off, going forward to a book that was opened with it and returning from there shows those results again, with the hidden books and the box checked
 
 A list that is open elsewhere shows the change once it is loaded again. Going back in the same browser always loads it again.
 
