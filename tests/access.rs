@@ -17,6 +17,7 @@ use volans::access::{Access, Settings, Source};
 use volans::cli::{self, Options};
 use volans::library::Library;
 use volans::scan::SETTLE_TIME;
+use volans::store::Scope;
 use volans::web::{self, Guard};
 
 // Made for these tests and used nowhere else. Files, because no approved
@@ -111,7 +112,7 @@ impl App {
         library
             .rescan_at(SystemTime::now() + SETTLE_TIME * 2)
             .unwrap();
-        let id = library.store().entries().unwrap()[0].id.clone();
+        let id = library.store().entries(Scope::All).unwrap()[0].id.clone();
         let source = Source {
             url,
             timeout: Duration::from_millis(500),
@@ -278,13 +279,23 @@ async fn everything_but_the_health_check_needs_a_token() {
     let (_, url) = serve_certs(certs(&[("a", KEY_A)])).await;
     let app = App::new(url, LONG);
     let id = &app.id;
-    let author = format!("/authors/{}", app.library.authors().unwrap()[0].id);
+    let author = format!(
+        "/authors/{}",
+        app.library.authors(Scope::All).unwrap()[0].id
+    );
     for path in [
         "/",
         "/authors",
         &author,
         "/issues",
         "/search",
+        "/hidden",
+        "/hidden/authors",
+        &format!("/hidden{author}"),
+        "/hidden/issues",
+        "/hidden/search",
+        &format!("/api/works/{id}/hidden"),
+        &format!("/api{author}/hidden"),
         &format!("/works/{id}"),
         &format!("/api/works/{id}"),
         &format!("/api/works/{id}/pages/1"),

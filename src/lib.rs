@@ -2,6 +2,7 @@ pub mod access;
 mod assets;
 pub mod author;
 pub mod cli;
+pub mod hide;
 pub mod library;
 pub mod media;
 pub mod memory;

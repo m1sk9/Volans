@@ -1,10 +1,11 @@
+use crate::hide::{self, Place, Shelved, Veil};
 use crate::media::ImageKind;
 use crate::reconcile::{Found, Known, reconcile};
 use crate::scan::{Content, Fingerprint, Issue, IssueReason, Page, Pdf, Previous, Scan, Work};
 use crate::search;
 use crate::thumb::{MAX_PIXELS, Size};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 const SCHEMA_V1: &str = "
@@ -60,7 +61,15 @@ const SCHEMA_V3: &str = "
     ALTER TABLE work_settings ADD COLUMN spread INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE work_settings ADD COLUMN cover_alone INTEGER NOT NULL DEFAULT 1;
 ";
-const SCHEMA_VERSION: i64 = 3;
+// `works.hidden` alone decides what is shown. The folders only hide the works
+// that come into them: if they decided, renaming one would show its works.
+const SCHEMA_V4: &str = "
+    ALTER TABLE works ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE hidden_folders (
+        path BLOB PRIMARY KEY
+    ) STRICT, WITHOUT ROWID;
+";
+const SCHEMA_VERSION: i64 = 4;
 const IMAGES: &str = "images";
 const PDF: &str = "pdf";
 /// A PDF is counted by the browser, so this only keeps nonsense out.
@@ -101,6 +110,24 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Which works to list. There is no default, so that no list forgets to choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Shown,
+    Hidden,
+    All,
+}
+
+impl Scope {
+    fn includes(self, hidden: bool) -> bool {
+        match self {
+            Self::Shown => !hidden,
+            Self::Hidden => hidden,
+            Self::All => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
@@ -114,6 +141,7 @@ pub struct Entry {
     /// The version of a PDF that no browser has drawn a cover of yet. The
     /// database does not know, so this is `None` until the library fills it in.
     pub undrawn: Option<String>,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +158,7 @@ pub struct Details {
     pub page_count: Option<u32>,
     pub page: u32,
     pub settings: Settings,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,9 +202,10 @@ impl Store {
         connection.pragma_update(None, "foreign_keys", true)?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let missing = match version {
-            0 => [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3].concat(),
-            1 => [SCHEMA_V2, SCHEMA_V3].concat(),
-            2 => SCHEMA_V3.to_owned(),
+            0 => [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4].concat(),
+            1 => [SCHEMA_V2, SCHEMA_V3, SCHEMA_V4].concat(),
+            2 => [SCHEMA_V3, SCHEMA_V4].concat(),
+            3 => SCHEMA_V4.to_owned(),
             SCHEMA_VERSION => return Ok(Self { connection }),
             _ => return Err(Error::NewerSchema),
         };
@@ -214,11 +244,12 @@ impl Store {
 
     /// Returns whether anything was written.
     pub fn apply_scan(&mut self, scan: &Scan, now: i64) -> Result<bool> {
-        let (rows, known): (Vec<Row>, Vec<Known>) = self
+        let folders = self.hidden_folders()?;
+        let (judged, kept): (Vec<_>, Vec<_>) = self
             .work_rows()?
             .into_iter()
-            .filter(|(_, known)| known.missing || !undecided(scan, &known.path))
-            .unzip();
+            .partition(|(_, known)| known.missing || !undecided(scan, &known.path));
+        let (rows, known): (Vec<Row>, Vec<Known>) = judged.into_iter().unzip();
         let found: Vec<_> = scan
             .works
             .iter()
@@ -228,6 +259,16 @@ impl Store {
             })
             .collect();
         let owners = reconcile(&known, &found);
+        let rules = follow_folders(folders, scan, &rows, &known, &owners, &kept);
+        let enters = |work: &Work, owner: Option<&Known>| {
+            let is_pdf = pdf_of(work).is_some();
+            rules.iter().any(|rule| {
+                hide::covers(&rule.now, &work.path, is_pdf)
+                    && !owner.is_some_and(|known| {
+                        !known.missing && hide::covers(&rule.was, &known.path, is_pdf)
+                    })
+            })
+        };
 
         let transaction = self.connection.transaction()?;
         let before = transaction.total_changes();
@@ -249,7 +290,7 @@ impl Store {
         }
         for (work, owner) in scan.works.iter().zip(&owners) {
             match *owner {
-                None => insert_work(&transaction, work, now)?,
+                None => insert_work(&transaction, work, enters(work, None), now)?,
                 Some(at) => {
                     let (known, row) = (&known[at], &rows[at]);
                     if known.missing
@@ -263,7 +304,8 @@ impl Store {
                             "UPDATE works
                              SET path = ?2, title = ?3, fingerprint = ?4, kind = ?5,
                                  file_size = ?6, file_mtime_ns = ?7, missing_since = NULL,
-                                 page_count = CASE fingerprint WHEN ?4 THEN page_count END
+                                 page_count = CASE fingerprint WHEN ?4 THEN page_count END,
+                                 hidden = hidden OR ?8
                              WHERE id = ?1",
                             params![
                                 row.id,
@@ -273,6 +315,7 @@ impl Store {
                                 kind_of(work),
                                 pdf.map(|pdf| pdf.size),
                                 pdf.map(|pdf| pdf.mtime_ns),
+                                enters(work, Some(known)),
                             ],
                         )?;
                     }
@@ -283,6 +326,14 @@ impl Store {
                     }
                 }
             }
+        }
+        let was: BTreeSet<_> = rules.iter().map(|rule| &rule.was).collect();
+        let now: BTreeSet<_> = rules.iter().map(|rule| &rule.now).collect();
+        for path in was.difference(&now) {
+            transaction.execute("DELETE FROM hidden_folders WHERE path = ?1", params![path])?;
+        }
+        for path in now.difference(&was) {
+            transaction.execute("INSERT INTO hidden_folders VALUES (?1)", params![path])?;
         }
         if issues(&transaction)? != scan.issues {
             transaction.execute("DELETE FROM issues", [])?;
@@ -298,16 +349,21 @@ impl Store {
         Ok(changed)
     }
 
-    pub fn entries(&self) -> Result<Vec<Entry>> {
+    pub fn entries(&self, scope: Scope) -> Result<Vec<Entry>> {
         let mut statement = self.connection.prepare(&format!(
             "SELECT works.id, path, title, kind, {PAGE_COUNT}, page, updated_at,
-                    cover.width, cover.height
+                    cover.width, cover.height, hidden
              FROM works
              LEFT JOIN progress ON progress.work_id = works.id
              LEFT JOIN pages AS cover ON cover.work_id = works.id AND cover.number = 1
-             WHERE missing_since IS NULL"
+             WHERE missing_since IS NULL AND (?1 IS NULL OR hidden = ?1)"
         ))?;
-        let rows = statement.query_map([], |row| {
+        let hidden = match scope {
+            Scope::Shown => Some(false),
+            Scope::Hidden => Some(true),
+            Scope::All => None,
+        };
+        let rows = statement.query_map(params![hidden], |row| {
             let page_count: Option<u32> = row.get(4)?;
             let page: Option<u32> = row.get(5)?;
             let updated_at: Option<i64> = row.get(6)?;
@@ -323,6 +379,7 @@ impl Store {
                 }),
                 cover: size_from_row(row, 7)?.filter(can_be_shrunk),
                 undrawn: None,
+                hidden: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -335,7 +392,7 @@ impl Store {
                 &format!(
                     "SELECT title, kind, {PAGE_COUNT}, path,
                             (SELECT page FROM progress WHERE work_id = id),
-                            spread, cover_alone
+                            spread, cover_alone, hidden
                      FROM works LEFT JOIN work_settings ON work_id = id
                      WHERE id = ?1 AND missing_since IS NULL"
                 ),
@@ -353,6 +410,7 @@ impl Store {
                             spread: row.get::<_, Option<bool>>(5)?.unwrap_or(true),
                             cover_alone: row.get::<_, Option<bool>>(6)?.unwrap_or(true),
                         },
+                        hidden: row.get(7)?,
                     })
                 },
             )
@@ -406,7 +464,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             names.entry(row.get(0)?).or_default().push(row.get(1)?);
         }
-        let entries = self.entries()?.into_iter();
+        let entries = self.entries(Scope::All)?.into_iter();
         Ok(entries
             .map(|entry| search::Source {
                 files: names.remove(&entry.id).unwrap_or_default(),
@@ -509,14 +567,78 @@ impl Store {
         Ok(Update::Saved)
     }
 
-    pub fn issues(&self) -> Result<Vec<Issue>> {
-        issues(&self.connection)
+    /// Without what would name a work or an author that the scope leaves out.
+    pub fn issues(&self, scope: Scope) -> Result<Vec<Issue>> {
+        let mut issues = issues(&self.connection)?;
+        if issues.is_empty() || scope == Scope::All {
+            return Ok(issues);
+        }
+        let mut statement = self
+            .connection
+            .prepare("SELECT path, kind, hidden, missing_since IS NOT NULL FROM works")?;
+        let works = statement
+            .query_map([], |row| {
+                Ok(Shelved {
+                    path: row.get(0)?,
+                    is_pdf: row.get::<_, String>(1)? == PDF,
+                    hidden: row.get(2)?,
+                    missing: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let folders = self.hidden_folders()?;
+        let veil = Veil::new(&folders, &works);
+        issues.retain(|issue| scope.includes(veil.hides(&issue.path)));
+        Ok(issues)
+    }
+
+    /// Returns whether there is such a work.
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> Result<bool> {
+        let Some(details) = self.details(id)? else {
+            return Ok(false);
+        };
+        if details.hidden != hidden {
+            self.connection.execute(
+                "UPDATE works SET hidden = ?2 WHERE id = ?1",
+                params![id, hidden],
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// The topmost folders whose works are hidden as they come in.
+    pub fn hidden_folders(&self) -> Result<Vec<Vec<u8>>> {
+        let mut statement = self.connection.prepare("SELECT path FROM hidden_folders")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Hides or shows a topmost folder with every work in it, including those
+    /// that are missing and may come back.
+    pub fn set_folder_hidden(&mut self, folder: &[u8], hidden: bool) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            if hidden {
+                "INSERT OR IGNORE INTO hidden_folders VALUES (?1)"
+            } else {
+                "DELETE FROM hidden_folders WHERE path = ?1"
+            },
+            params![folder],
+        )?;
+        transaction.execute(
+            "UPDATE works SET hidden = ?3
+             WHERE hidden <> ?3
+               AND (substr(path, 1, length(?2)) = ?2 OR (path = ?1 AND kind <> 'pdf'))",
+            params![folder, [folder, b"/"].concat(), hidden],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     fn work_rows(&self) -> Result<Vec<(Row, Known)>> {
         let mut statement = self.connection.prepare(
             "SELECT id, path, fingerprint, title, missing_since IS NOT NULL,
-                    file_size, file_mtime_ns
+                    file_size, file_mtime_ns, hidden
              FROM works ORDER BY missing_since IS NOT NULL, missing_since DESC, path",
         )?;
         let rows = statement.query_map([], |row| {
@@ -524,6 +646,7 @@ impl Store {
                 Row {
                     id: row.get(0)?,
                     title: row.get(3)?,
+                    hidden: row.get(7)?,
                     pdf: row
                         .get::<_, Option<i64>>(5)?
                         .zip(row.get::<_, Option<i64>>(6)?)
@@ -544,6 +667,52 @@ struct Row {
     id: String,
     title: String,
     pdf: Option<Pdf>,
+    hidden: bool,
+}
+
+/// A hidden folder before and after a scan.
+struct Rule {
+    was: Vec<u8>,
+    now: Vec<u8>,
+}
+
+fn follow_folders(
+    folders: Vec<Vec<u8>>,
+    scan: &Scan,
+    rows: &[Row],
+    known: &[Known],
+    owners: &[Option<usize>],
+    kept: &[(Row, Known)],
+) -> Vec<Rule> {
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let found = scan.works.iter().zip(owners).map(|(work, owner)| Place {
+        from: owner.map(|at| known[at].path.as_slice()),
+        to: &work.path,
+        is_pdf: pdf_of(work).is_some(),
+        hidden: owner.is_some_and(|at| rows[at].hidden),
+    });
+    let kept = kept.iter().map(|(row, known)| Place {
+        from: Some(&known.path),
+        to: &known.path,
+        is_pdf: row.pdf.is_some(),
+        hidden: row.hidden,
+    });
+    let places: Vec<_> = found.chain(kept).collect();
+    let issues = scan.issues.iter().map(|issue| &issue.path);
+    let left: Vec<_> = issues
+        .chain(&scan.deferred)
+        .chain(&scan.unreadable)
+        .map(Vec::as_slice)
+        .collect();
+    folders
+        .into_iter()
+        .map(|was| Rule {
+            now: hide::follow(&was, &places, &left).unwrap_or_else(|| was.clone()),
+            was,
+        })
+        .collect()
 }
 
 fn kind_of(work: &Work) -> &'static str {
@@ -580,12 +749,13 @@ fn undecided(scan: &Scan, path: &[u8]) -> bool {
         })
 }
 
-fn insert_work(transaction: &Transaction, work: &Work, now: i64) -> Result<()> {
+fn insert_work(transaction: &Transaction, work: &Work, hidden: bool, now: i64) -> Result<()> {
     let pdf = pdf_of(work);
     let id: String = transaction.query_row(
         "INSERT INTO works
-             (id, kind, path, title, fingerprint, added_at, file_size, file_mtime_ns)
-         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+             (id, kind, path, title, fingerprint, added_at, file_size, file_mtime_ns,
+              hidden)
+         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
         params![
             kind_of(work),
             work.path,
@@ -594,6 +764,7 @@ fn insert_work(transaction: &Transaction, work: &Work, now: i64) -> Result<()> {
             now,
             pdf.map(|pdf| pdf.size),
             pdf.map(|pdf| pdf.mtime_ns),
+            hidden,
         ],
         |row| row.get(0),
     )?;
@@ -735,7 +906,7 @@ mod tests {
 
     fn id_at(store: &Store, path: &str) -> Option<String> {
         store
-            .entries()
+            .entries(Scope::All)
             .unwrap()
             .into_iter()
             .find(|entry| entry.path == path.as_bytes())
@@ -787,7 +958,7 @@ mod tests {
         store.update(&id, &to_page(3), 2).unwrap();
 
         store.apply_scan(&scan(vec![]), 3).unwrap();
-        assert!(store.entries().unwrap().is_empty());
+        assert!(store.entries(Scope::All).unwrap().is_empty());
         assert_eq!(store.details(&id).unwrap(), None);
         assert_eq!(store.page(&id, 1).unwrap(), None);
 
@@ -801,7 +972,7 @@ mod tests {
         store
             .apply_scan(&scan(vec![work("a", 1), work("dir/b", 2)]), 1)
             .unwrap();
-        let before = store.entries().unwrap();
+        let before = store.entries(Scope::All).unwrap();
 
         let undecided = Scan {
             deferred: vec![b"a".to_vec()],
@@ -810,7 +981,7 @@ mod tests {
         };
         assert!(!store.apply_scan(&undecided, 2).unwrap());
 
-        assert_eq!(store.entries().unwrap(), before);
+        assert_eq!(store.entries(Scope::All).unwrap(), before);
     }
 
     #[test]
@@ -856,7 +1027,7 @@ mod tests {
                 Update::PageOutOfRange
             );
         }
-        assert_eq!(store.entries().unwrap()[0].progress, None);
+        assert_eq!(store.entries(Scope::All).unwrap()[0].progress, None);
     }
 
     #[test]
@@ -877,6 +1048,7 @@ mod tests {
         for (version, schema) in [
             (1, SCHEMA_V1.to_owned()),
             (2, [SCHEMA_V1, SCHEMA_V2].concat()),
+            (3, [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3].concat()),
         ] {
             let data = tempfile::TempDir::new().unwrap();
             let path = data.path().join("volans.db");
@@ -885,12 +1057,12 @@ mod tests {
                 "{schema} PRAGMA user_version = {version};
                  INSERT INTO works (id, kind, path, title, fingerprint, added_at)
                  VALUES ('one', 'images', CAST('a' AS BLOB), 'a', x'{}', 1);
-                 INSERT INTO pages VALUES
+                 INSERT INTO pages (work_id, number, name, size, mtime_ns, mime) VALUES
                      ('one', 1, CAST('1.png' AS BLOB), 1, 1, 'image/png'),
                      ('one', 2, CAST('2.png' AS BLOB), 1, 1, 'image/png'),
                      ('one', 3, CAST('3.png' AS BLOB), 1, 1, 'image/png');
                  INSERT INTO progress VALUES ('one', 2, 5);
-                 INSERT INTO work_settings VALUES ('one', 'ltr');",
+                 INSERT INTO work_settings (work_id, direction) VALUES ('one', 'ltr');",
                 "01".repeat(32)
             ))
             .unwrap();
@@ -900,10 +1072,11 @@ mod tests {
             let details = store.details("one").unwrap().unwrap();
             assert_eq!(details.page, 2);
             assert!(details.settings.spread && details.settings.cover_alone);
+            assert!(!details.hidden && store.hidden_folders().unwrap().is_empty());
             assert_eq!(store.cover("one").unwrap(), None);
 
             assert!(store.apply_scan(&scan(vec![work("a", 1)]), 6).unwrap());
-            let entry = &store.entries().unwrap()[0];
+            let entry = &store.entries(Scope::All).unwrap()[0];
             assert_eq!((entry.id.as_str(), entry.cover), ("one", Some(COVER)));
             assert_eq!(entry.progress.unwrap().page, 2);
         }
@@ -947,7 +1120,7 @@ mod tests {
         huge.content = Content::Images(pages);
         store.apply_scan(&scan(vec![huge]), 1).unwrap();
 
-        assert_eq!(store.entries().unwrap()[0].cover, None);
+        assert_eq!(store.entries(Scope::All).unwrap()[0].cover, None);
         assert_eq!(store.cover(&id_at(&store, "a").unwrap()).unwrap(), None);
     }
 
@@ -1017,7 +1190,7 @@ mod tests {
         assert!(store.details(&b).unwrap().unwrap().settings.spread);
         assert!(
             store
-                .entries()
+                .entries(Scope::All)
                 .unwrap()
                 .iter()
                 .all(|e| e.progress.is_none())
@@ -1037,5 +1210,282 @@ mod tests {
             Store::open(&data.path().join("volans.db")),
             Err(Error::NewerSchema)
         ));
+    }
+
+    fn paths(store: &Store, scope: Scope) -> Vec<String> {
+        let entries = store.entries(scope).unwrap().into_iter();
+        let mut paths: Vec<_> = entries
+            .map(|entry| String::from_utf8(entry.path).unwrap())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    fn folders(store: &Store) -> Vec<String> {
+        let folders = store.hidden_folders().unwrap().into_iter();
+        folders
+            .map(|path| String::from_utf8(path).unwrap())
+            .collect()
+    }
+
+    fn issue(path: &str) -> Issue {
+        Issue {
+            path: path.into(),
+            reason: IssueReason::Empty,
+        }
+    }
+
+    #[test]
+    fn a_hidden_work_is_only_in_the_scopes_that_include_it() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("b/y", 2)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        let id = id_at(&store, "a/x").unwrap();
+
+        assert!(store.set_hidden(&id, true).unwrap());
+        assert_eq!(paths(&store, Scope::Shown), ["b/y"]);
+        assert_eq!(paths(&store, Scope::Hidden), ["a/x"]);
+        assert_eq!(paths(&store, Scope::All), ["a/x", "b/y"]);
+        assert!(store.details(&id).unwrap().unwrap().hidden);
+
+        assert!(store.set_hidden(&id, false).unwrap());
+        assert_eq!(paths(&store, Scope::Hidden), [] as [&str; 0]);
+        assert!(!store.set_hidden("none", true).unwrap());
+    }
+
+    #[test]
+    fn a_work_stays_hidden_when_it_moves_changes_or_returns() {
+        let (_data, mut store) = open();
+        store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
+        let id = id_at(&store, "a/x").unwrap();
+        store.set_hidden(&id, true).unwrap();
+        for works in [
+            vec![work("b/renamed", 1)],
+            vec![work("b/renamed", 2)],
+            vec![],
+            vec![work("b/renamed", 2)],
+            vec![],
+            vec![work("c", 2)],
+        ] {
+            store.apply_scan(&scan(works), 2).unwrap();
+            assert!(store.entries(Scope::Shown).unwrap().is_empty());
+        }
+        assert_eq!(id_at(&store, "c"), Some(id));
+    }
+
+    #[test]
+    fn a_hidden_folder_hides_every_work_that_comes_into_it() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("ab/y", 2), work("c/z", 3), pdf("a", 4)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        assert_eq!(paths(&store, Scope::Hidden), ["a/x"]);
+
+        let works = vec![
+            work("a/x", 1),
+            work("a/new", 5),
+            work("a/series/z", 3),
+            work("ab/y", 2),
+        ];
+        store.apply_scan(&scan(works), 2).unwrap();
+        assert_eq!(paths(&store, Scope::Hidden), ["a/new", "a/series/z", "a/x"]);
+        assert_eq!(paths(&store, Scope::Shown), ["ab/y"]);
+    }
+
+    #[test]
+    fn a_work_shown_on_its_own_in_a_hidden_folder_stays_shown() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("a/y", 2)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        let id = id_at(&store, "a/x").unwrap();
+        store.set_hidden(&id, false).unwrap();
+
+        for works in [
+            vec![work("a/x", 1), work("a/y", 2)],
+            vec![work("a/renamed", 1), work("a/y", 2)],
+            vec![work("b/renamed", 1), work("b/y", 2)],
+        ] {
+            store.apply_scan(&scan(works), 2).unwrap();
+            assert_eq!(store.entries(Scope::Shown).unwrap()[0].id, id);
+        }
+        assert_eq!(folders(&store), ["b"]);
+
+        // Out of the folder and into another hidden one it is like any other.
+        store.apply_scan(&scan(vec![work("c/x", 1)]), 3).unwrap();
+        store.set_folder_hidden(b"d", true).unwrap();
+        store.apply_scan(&scan(vec![work("d/x", 1)]), 4).unwrap();
+        assert!(store.entries(Scope::Shown).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_hidden_folder_is_followed_to_its_new_name() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), pdf("a/y.pdf", 2)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+
+        let works = vec![work("b/x", 1), pdf("b/y.pdf", 2), work("b/new", 3)];
+        store.apply_scan(&scan(works.clone()), 2).unwrap();
+        assert_eq!(folders(&store), ["b"]);
+        assert!(store.entries(Scope::Shown).unwrap().is_empty());
+
+        let works = [works, vec![work("b/later", 4), work("a/x", 5)]].concat();
+        store.apply_scan(&scan(works), 3).unwrap();
+        assert_eq!(paths(&store, Scope::Shown), ["a/x"]);
+    }
+
+    #[test]
+    fn a_hidden_folder_copied_to_a_new_name_is_followed_once_the_copy_is_done() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("a/y", 2)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+
+        let copying = |found: Vec<Work>, deferred: &[&str]| Scan {
+            deferred: deferred.iter().map(|&path| path.into()).collect(),
+            ..scan(found)
+        };
+        for (scan, folder) in [
+            (copying(vec![], &["b/x", "b/y"]), "a"),
+            (copying(vec![work("b/x", 1)], &["b/y"]), "b"),
+            (copying(vec![work("b/x", 1), work("b/y", 2)], &[]), "b"),
+            (
+                copying(vec![work("b/x", 1), work("b/y", 2), work("b/z", 3)], &[]),
+                "b",
+            ),
+        ] {
+            store.apply_scan(&scan, 2).unwrap();
+            assert_eq!(folders(&store), [folder]);
+            assert!(store.entries(Scope::Shown).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_folder_that_may_still_be_there_keeps_its_rule() {
+        let left: [fn(&mut Scan); 3] = [
+            |scan| scan.deferred = vec![b"a/y".to_vec()],
+            |scan| scan.unreadable = vec![b"a".to_vec()],
+            |scan| scan.issues = vec![issue("a/junk.txt")],
+        ];
+        for leave in left {
+            let (_data, mut store) = open();
+            store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
+            store.set_folder_hidden(b"a", true).unwrap();
+            let mut moved = scan(vec![work("b/x", 1)]);
+            leave(&mut moved);
+            store.apply_scan(&moved, 2).unwrap();
+            assert_eq!(folders(&store), ["a"]);
+        }
+    }
+
+    #[test]
+    fn an_author_with_a_shown_work_the_scan_could_not_judge_is_not_taken_over() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("b/y", 2)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        let moved = Scan {
+            deferred: vec![b"b/y".to_vec()],
+            ..scan(vec![work("b/x", 1)])
+        };
+        store.apply_scan(&moved, 2).unwrap();
+        assert_eq!(folders(&store), ["a"]);
+        assert_eq!(paths(&store, Scope::Shown), ["b/y"]);
+    }
+
+    #[test]
+    fn hidden_folders_renamed_at_once_keep_apart_or_become_one() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("b/y", 2), work("c/z", 3)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        for folder in [b"a", b"b"] {
+            store.set_folder_hidden(folder, true).unwrap();
+        }
+        let works = vec![work("d/x", 1), work("e/y", 2), work("c/z", 3)];
+        store.apply_scan(&scan(works), 2).unwrap();
+        assert_eq!(folders(&store), ["d", "e"]);
+        let works = vec![work("f/x", 1), work("f/y", 2), work("c/z", 3)];
+        store.apply_scan(&scan(works), 3).unwrap();
+        assert_eq!(folders(&store), ["f"]);
+        assert_eq!(paths(&store, Scope::Shown), ["c/z"]);
+    }
+
+    #[test]
+    fn showing_a_folder_shows_every_work_in_it_even_one_that_returns_later() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("a/y", 2), work("b/z", 3)];
+        store.apply_scan(&scan(works.clone()), 1).unwrap();
+        for path in ["a/x", "b/z"] {
+            let id = id_at(&store, path).unwrap();
+            store.set_hidden(&id, true).unwrap();
+        }
+        store.set_folder_hidden(b"a", true).unwrap();
+        store.apply_scan(&scan(works[1..].to_vec()), 2).unwrap();
+
+        store.set_folder_hidden(b"a", false).unwrap();
+        assert_eq!(folders(&store), [] as [&str; 0]);
+        store.apply_scan(&scan(works), 3).unwrap();
+        assert_eq!(paths(&store, Scope::Shown), ["a/x", "a/y"]);
+    }
+
+    #[test]
+    fn a_folder_hides_works_that_are_missing_when_it_is_hidden() {
+        let (_data, mut store) = open();
+        store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
+        store.apply_scan(&scan(vec![]), 2).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        store.apply_scan(&scan(vec![work("b", 1)]), 3).unwrap();
+        assert!(store.entries(Scope::Shown).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hiding_again_and_scans_without_changes_write_nothing() {
+        let (_data, mut store) = open();
+        let scan = scan(vec![work("a/x", 1), work("b/y", 2)]);
+        store.apply_scan(&scan, 1).unwrap();
+        let id = id_at(&store, "b/y").unwrap();
+        store.set_hidden(&id, true).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        store.set_folder_hidden(b"empty", true).unwrap();
+
+        let before = store.connection.total_changes();
+        store.set_hidden(&id, true).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        store.set_folder_hidden(b"none", false).unwrap();
+        assert!(!store.apply_scan(&scan, 2).unwrap());
+        assert_eq!(store.connection.total_changes(), before);
+    }
+
+    #[test]
+    fn issues_in_hidden_works_and_folders_are_only_in_their_scope() {
+        let (_data, mut store) = open();
+        let paths = ["1.png", "a/x/2.png", "b/3.png", "c/y/4.png"];
+        let scan = Scan {
+            issues: paths.iter().map(|path| issue(path)).collect(),
+            ..scan(vec![work("a/x", 1), work("a/z", 2), work("c/y", 3)])
+        };
+        store.apply_scan(&scan, 1).unwrap();
+        let id = id_at(&store, "a/x").unwrap();
+        store.set_hidden(&id, true).unwrap();
+        store.set_folder_hidden(b"b", true).unwrap();
+
+        let found = |store: &Store, scope| -> Vec<String> {
+            let issues = store.issues(scope).unwrap().into_iter();
+            issues
+                .map(|issue| String::from_utf8(issue.path).unwrap())
+                .collect()
+        };
+        assert_eq!(found(&store, Scope::Shown), ["1.png", "c/y/4.png"]);
+        assert_eq!(found(&store, Scope::Hidden), ["a/x/2.png", "b/3.png"]);
+        assert_eq!(found(&store, Scope::All), paths);
+
+        // Every page of the hidden book broke, so the book itself is gone.
+        let broken = Scan {
+            works: scan.works[1..].to_vec(),
+            ..scan
+        };
+        store.apply_scan(&broken, 2).unwrap();
+        assert_eq!(found(&store, Scope::Shown), ["1.png", "c/y/4.png"]);
     }
 }

@@ -146,7 +146,7 @@ async function ask(back?: Search): Promise<void> {
   const { search, signal } = trail.ask(query, back, before.place);
   try {
     // In the body, because a URL ends up in histories and logs.
-    const response = await fetch("/search", {
+    const response = await fetch(form.action, {
       method: "POST",
       body: new URLSearchParams({ q: query }),
       signal,

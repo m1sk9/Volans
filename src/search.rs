@@ -1,4 +1,5 @@
 use crate::natural::display_name;
+use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_QUERY: usize = 200;
@@ -75,13 +76,16 @@ impl Index {
         Self { works }
     }
 
-    pub fn find(&self, terms: &[String]) -> Hits {
+    /// Looks only among the works with these IDs, so that not even the number of
+    /// files left out tells of any other.
+    pub fn find(&self, terms: &[String], among: &HashSet<&str>) -> Hits {
         let mut hits = Hits::default();
         if terms.is_empty() {
             return hits;
         }
         let mut by_folder = Vec::new();
-        for work in &self.works {
+        let asked = |work: &&Indexed| among.contains(work.id.as_str());
+        for work in self.works.iter().filter(asked) {
             let in_title = |term: &String| work.title.contains(term);
             let in_folder = |term: &String| work.folder.contains(term);
             if terms.iter().all(in_title) {
@@ -201,8 +205,13 @@ mod tests {
         )
     }
 
+    fn find(index: &Index, query: &str) -> Hits {
+        let all = index.works.iter().map(|work| work.id.as_str()).collect();
+        index.find(&terms(query), &all)
+    }
+
     fn found(index: &Index, query: &str) -> Vec<String> {
-        index.find(&terms(query)).works
+        find(index, query).works
     }
 
     #[test]
@@ -250,7 +259,7 @@ mod tests {
             ("作者/山", &["1.png", "雪の葉脈.png"]),
         ]);
 
-        let hits = index.find(&terms("山 葉脈"));
+        let hits = find(&index, "山 葉脈");
         assert!(hits.works.is_empty());
         assert_eq!(
             hits.files,
@@ -260,16 +269,28 @@ mod tests {
                 name: "雪の葉脈.png".into()
             }]
         );
-        assert_eq!(index.find(&terms("葉")).works, ["作者/葉"]);
-        assert_eq!(index.find(&terms("葉")).files.len(), 1);
+        assert_eq!(find(&index, "葉").works, ["作者/葉"]);
+        assert_eq!(find(&index, "葉").files.len(), 1);
     }
 
     #[test]
     fn too_many_files_are_counted_instead_of_listed() {
         let names: Vec<_> = (0..130).map(|number| format!("x{number}.png")).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
-        let hits = index(&[("work", &names)]).find(&terms("x"));
+        let hits = find(&index(&[("work", &names)]), "x");
         assert_eq!((hits.files.len(), hits.files_left_out), (MAX_FILES, 30));
+    }
+
+    #[test]
+    fn works_not_asked_for_are_neither_found_nor_counted() {
+        let names: Vec<_> = (0..130).map(|number| format!("x{number}.png")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let index = index(&[("x", &[]), ("x/a", &[]), ("b", &names), ("c", &["x.png"])]);
+        let hits = index.find(&terms("x"), &HashSet::from(["c"]));
+        assert!(hits.works.is_empty());
+        assert_eq!((hits.files.len(), hits.files_left_out), (1, 0));
+        assert_eq!(hits.files[0].id, "c");
+        assert_eq!(index.find(&terms("x"), &HashSet::new()), Hits::default());
     }
 
     #[test]

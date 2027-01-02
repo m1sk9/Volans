@@ -40,7 +40,7 @@ function tab() {
 }
 
 test("a search is found by its ID on every kind of list", () => {
-  for (const path of ["/", "/authors", AUTHOR]) {
+  for (const path of ["/", "/authors", AUTHOR, "/hidden", "/hidden/authors", `/hidden${AUTHOR}`]) {
     const { memory } = tab();
     memory.save({ ...SEARCH, path });
     assert.deepEqual(memory.load(ID), { ...SEARCH, path });

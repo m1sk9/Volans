@@ -1,4 +1,4 @@
-{%- if let Some((author, name)) = &work.author %}<span class="folder"><a class="by" href="/authors/{{ author }}"><svg class="icon" aria-hidden="true"><use href="#i-author"/></svg><span class="vh">Author: </span>{% include "marked.html" %}</a>
+{%- if let Some((author, name)) = &work.author %}<span class="folder"><a class="by" href="{{ author }}"><svg class="icon" aria-hidden="true"><use href="#i-author"/></svg><span class="vh">Author: </span>{% include "marked.html" %}</a>
 {%- if !work.folder.is_empty() %} / {% let name = &work.folder %}{% include "marked.html" %}{% endif %}</span>
 {%- else if !work.folder.is_empty() %}<span class="folder">{% let name = &work.folder %}{% include "marked.html" %}</span>
 {%- endif -%}

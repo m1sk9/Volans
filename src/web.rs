@@ -6,7 +6,7 @@ use crate::library::{self, Drawn, Library, THUMBNAIL_SHARES, Thumbnail, unix_sec
 use crate::natural::display_name;
 use crate::scan::IssueReason;
 use crate::search;
-use crate::store::{Change, Entry, Update};
+use crate::store::{Change, Entry, Scope, Update};
 use crate::thumb::Size;
 use askama::Template;
 use axum::body::Bytes;
@@ -101,6 +101,11 @@ fn routes(library: Arc<Library>) -> Router {
         .route("/authors/{id}", get(author))
         .route("/issues", get(issues))
         .route("/search", post(search))
+        .route("/hidden", get(hidden_index))
+        .route("/hidden/authors", get(hidden_authors))
+        .route("/hidden/authors/{id}", get(hidden_author))
+        .route("/hidden/issues", get(hidden_issues))
+        .route("/hidden/search", post(hidden_search))
         .route("/works/{id}", get(reader))
         .route("/api/works/{id}", get(work))
         .route("/api/works/{id}/pages/{number}", get(page))
@@ -114,6 +119,8 @@ fn routes(library: Arc<Library>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_DRAWN_BYTES)),
         )
         .route("/api/works/{id}/progress", post(save))
+        .route("/api/works/{id}/hidden", post(hide_work))
+        .route("/api/authors/{id}/hidden", post(hide_author))
         .route("/api/rescan", post(rescan))
         .route("/static/{name}", get(own_asset))
         .route("/static/pdfjs/{*name}", get(pdfjs_asset))
@@ -269,6 +276,63 @@ impl Undrawn {
     }
 }
 
+/// Which of the two lists a page belongs to. Hidden works are only on the pages
+/// below `/hidden`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Shown,
+    Hidden,
+}
+
+impl Side {
+    fn of(hidden: bool) -> Self {
+        if hidden { Self::Hidden } else { Self::Shown }
+    }
+
+    fn scope(self) -> Scope {
+        match self {
+            Self::Shown => Scope::Shown,
+            Self::Hidden => Scope::Hidden,
+        }
+    }
+
+    fn is_hidden(self) -> bool {
+        self == Self::Hidden
+    }
+
+    fn books(self) -> &'static str {
+        match self {
+            Self::Shown => "/",
+            Self::Hidden => "/hidden",
+        }
+    }
+
+    fn authors(self) -> &'static str {
+        match self {
+            Self::Shown => "/authors",
+            Self::Hidden => "/hidden/authors",
+        }
+    }
+
+    fn author(self, id: &str) -> String {
+        format!("{}/{id}", self.authors())
+    }
+
+    fn issues(self) -> &'static str {
+        match self {
+            Self::Shown => "/issues",
+            Self::Hidden => "/hidden/issues",
+        }
+    }
+
+    fn search(self) -> &'static str {
+        match self {
+            Self::Shown => "/search",
+            Self::Hidden => "/hidden/search",
+        }
+    }
+}
+
 /// The list a card is on, for the way back from the reader.
 enum Origin {
     Books,
@@ -279,7 +343,7 @@ struct Card {
     id: String,
     title: String,
     name: Marked,
-    /// The ID and the name, unless the card is on the page of the author.
+    /// The URL and the name, unless the card is on the page of the author.
     author: Option<(String, Marked)>,
     /// The folders around the work, without the author if it has one here.
     folder: Marked,
@@ -302,7 +366,10 @@ impl Card {
             && let Some(name) = author::name(&entry.path, entry.is_pdf)
         {
             let id = library.author_id(&entry.path, entry.is_pdf);
-            author = Some((id, search::mark(&display_name(name), terms)));
+            author = Some((
+                Side::of(entry.hidden).author(&id),
+                search::mark(&display_name(name), terms),
+            ));
             // Empty too when the folder of the author is itself the work.
             folder = folder.get(name.len() + 1..).unwrap_or_default();
         }
@@ -340,28 +407,39 @@ impl Card {
 
 /// What the switch above a list has selected.
 #[derive(PartialEq, Eq)]
-enum Tab {
+enum View {
     Books,
     Authors,
     Author(String),
 }
 
+struct Tab {
+    side: Side,
+    view: View,
+}
+
 impl Tab {
     fn is_books(&self) -> bool {
-        *self == Self::Books
+        self.view == View::Books
     }
 
     fn is_authors(&self) -> bool {
-        *self == Self::Authors
+        self.view == View::Authors
     }
 
     /// Rescans and comes back; see `RescanFrom`.
     fn rescan(&self) -> String {
-        match self {
-            Self::Books => "/api/rescan".to_owned(),
-            Self::Authors => "/api/rescan?author=".to_owned(),
-            Self::Author(id) => format!("/api/rescan?author={id}"),
+        let author = match &self.view {
+            View::Books => None,
+            View::Authors => Some("author=".to_owned()),
+            View::Author(id) => Some(format!("author={id}")),
+        };
+        let hidden = self.side.is_hidden().then(|| "hidden".to_owned());
+        let query: Vec<_> = hidden.into_iter().chain(author).collect();
+        if query.is_empty() {
+            return "/api/rescan".to_owned();
         }
+        format!("/api/rescan?{}", query.join("&"))
     }
 }
 
@@ -371,12 +449,26 @@ struct IndexTemplate {
     tab: Tab,
     resume: Vec<Card>,
     works: Vec<Card>,
-    summary: library::Summary,
+    deferred: usize,
+    issues: usize,
 }
 
 async fn index(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
-    let (mut entries, summary) = blocking(library.clone(), |library| {
-        Ok((library.works()?, library.summary()))
+    list_works(library, Side::Shown).await
+}
+
+async fn hidden_index(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
+    list_works(library, Side::Hidden).await
+}
+
+async fn list_works(library: Arc<Library>, side: Side) -> Result<Html<String>, Failure> {
+    let (mut entries, issues, deferred) = blocking(library.clone(), move |library| {
+        Ok((
+            library.works(side.scope())?,
+            // Not the number in the summary, which counts those of hidden books.
+            library.store().issues(side.scope())?.len(),
+            library.summary().deferred,
+        ))
     })
     .await?;
     let card = |entry: &Entry| Card::new(&library, entry, Origin::Books, &[]);
@@ -389,10 +481,14 @@ async fn index(State(library): State<Arc<Library>>) -> Result<Html<String>, Fail
     entries
         .sort_by_key(|entry| std::cmp::Reverse(entry.progress.map(|progress| progress.updated_at)));
     render(&IndexTemplate {
-        tab: Tab::Books,
+        tab: Tab {
+            side,
+            view: View::Books,
+        },
         resume: entries.iter().map(card).collect(),
         works,
-        summary,
+        deferred,
+        issues,
     })
 }
 
@@ -431,10 +527,6 @@ fn author_name(author: &Author) -> String {
     }
 }
 
-fn author_url(id: &str) -> String {
-    format!("/authors/{id}")
-}
-
 #[derive(Template)]
 #[template(path = "authors.html")]
 struct AuthorsTemplate {
@@ -443,9 +535,20 @@ struct AuthorsTemplate {
 }
 
 async fn authors(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
-    let authors = blocking(library, Library::authors).await?;
+    list_authors(library, Side::Shown).await
+}
+
+async fn hidden_authors(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
+    list_authors(library, Side::Hidden).await
+}
+
+async fn list_authors(library: Arc<Library>, side: Side) -> Result<Html<String>, Failure> {
+    let authors = blocking(library, move |library| library.authors(side.scope())).await?;
     render(&AuthorsTemplate {
-        tab: Tab::Authors,
+        tab: Tab {
+            side,
+            view: View::Authors,
+        },
         authors: authors.iter().map(AuthorCard::new).collect(),
     })
 }
@@ -462,7 +565,25 @@ async fn author(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
 ) -> Result<Html<String>, Failure> {
-    let authors = blocking(library.clone(), Library::authors).await?;
+    list_author(library, id, Side::Shown).await
+}
+
+async fn hidden_author(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<String>,
+) -> Result<Html<String>, Failure> {
+    list_author(library, id, Side::Hidden).await
+}
+
+async fn list_author(
+    library: Arc<Library>,
+    id: String,
+    side: Side,
+) -> Result<Html<String>, Failure> {
+    let authors = blocking(library.clone(), move |library| {
+        library.authors(side.scope())
+    })
+    .await?;
     let author = authors
         .into_iter()
         .find(|author| author.id == id)
@@ -471,7 +592,10 @@ async fn author(
     render(&AuthorTemplate {
         name: author_name(&author),
         works: author.works.iter().map(card).collect(),
-        tab: Tab::Author(author.id.clone()),
+        tab: Tab {
+            side,
+            view: View::Author(author.id.clone()),
+        },
     })
 }
 
@@ -501,10 +625,22 @@ async fn search(
     State(library): State<Arc<Library>>,
     Form(SearchBody { q }): Form<SearchBody>,
 ) -> Result<Html<String>, Failure> {
+    find(library, q, Side::Shown).await
+}
+
+async fn hidden_search(
+    State(library): State<Arc<Library>>,
+    Form(SearchBody { q }): Form<SearchBody>,
+) -> Result<Html<String>, Failure> {
+    find(library, q, Side::Hidden).await
+}
+
+async fn find(library: Arc<Library>, q: String, side: Side) -> Result<Html<String>, Failure> {
     let terms = search::terms(&q);
-    let (terms, hits, entries) = blocking(library.clone(), |library| {
-        let hits = library.search(&terms)?;
-        Ok((terms, hits, library.entries()?))
+    let (terms, hits, entries) = blocking(library.clone(), move |library| {
+        let entries = library.entries(side.scope())?;
+        let hits = library.search(&terms, &entries)?;
+        Ok((terms, hits, entries))
     })
     .await?;
     let entries: HashMap<_, _> = entries
@@ -541,11 +677,23 @@ struct IssueRow {
 #[derive(Template)]
 #[template(path = "issues.html")]
 struct IssuesTemplate {
+    side: Side,
     issues: Vec<IssueRow>,
 }
 
 async fn issues(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
-    let issues = blocking(library, |library| Ok(library.store().issues()?)).await?;
+    list_issues(library, Side::Shown).await
+}
+
+async fn hidden_issues(State(library): State<Arc<Library>>) -> Result<Html<String>, Failure> {
+    list_issues(library, Side::Hidden).await
+}
+
+async fn list_issues(library: Arc<Library>, side: Side) -> Result<Html<String>, Failure> {
+    let issues = blocking(library, move |library| {
+        Ok(library.store().issues(side.scope())?)
+    })
+    .await?;
     let issues = issues
         .into_iter()
         .map(|issue| IssueRow {
@@ -562,7 +710,7 @@ async fn issues(State(library): State<Arc<Library>>) -> Result<Html<String>, Fai
             },
         })
         .collect();
-    render(&IssuesTemplate { issues })
+    render(&IssuesTemplate { side, issues })
 }
 
 #[derive(Template)]
@@ -594,9 +742,10 @@ async fn reader(
     .await?;
     let details = details.ok_or(NOT_FOUND)?;
     // The work may have moved to another author since the link was made.
+    let side = Side::of(details.hidden);
     let list = match author {
-        Some(author) if from.author.as_ref() == Some(&author) => author_url(&author),
-        _ => "/".to_owned(),
+        Some(author) if from.author.as_ref() == Some(&author) => side.author(&author),
+        _ => side.books().to_owned(),
     };
     render(&ReaderTemplate {
         id,
@@ -784,7 +933,42 @@ async fn save(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HideBody {
+    hidden: bool,
+}
+
+async fn hide_work(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<String>,
+    Json(HideBody { hidden }): Json<HideBody>,
+) -> Result<StatusCode, Failure> {
+    let is_known = blocking(library, move |library| {
+        Ok(library.store().set_hidden(&id, hidden)?)
+    })
+    .await?;
+    is_known.then_some(StatusCode::NO_CONTENT).ok_or(NOT_FOUND)
+}
+
+async fn hide_author(
+    State(library): State<Arc<Library>>,
+    Path(id): Path<String>,
+    Json(HideBody { hidden }): Json<HideBody>,
+) -> Result<StatusCode, Failure> {
+    if library.is_no_author(&id) {
+        return Err(Failure(StatusCode::BAD_REQUEST));
+    }
+    let is_known = blocking(library, move |library| {
+        library.set_author_hidden(&id, hidden)
+    })
+    .await?;
+    is_known.then_some(StatusCode::NO_CONTENT).ok_or(NOT_FOUND)
+}
+
+#[derive(Deserialize)]
 struct RescanFrom {
+    /// There without a value on the pages of hidden works.
+    hidden: Option<String>,
     /// Empty on the page of all authors.
     author: Option<String>,
 }
@@ -793,15 +977,20 @@ async fn rescan(
     State(library): State<Arc<Library>>,
     Query(from): Query<RescanFrom>,
 ) -> Result<Redirect, Failure> {
-    let list = blocking(library, |library| {
+    let list = blocking(library, move |library| {
         library.rescan()?;
+        let side = Side::of(from.hidden.is_some());
         let Some(id) = from.author else {
-            return Ok("/".to_owned());
+            return Ok(side.books().to_owned());
         };
         // Renaming the folder of an author changes the ID.
-        let authors = library.authors()?;
-        let author = authors.iter().find(|author| author.id == id);
-        Ok(author.map_or_else(|| "/authors".to_owned(), |author| author_url(&author.id)))
+        let authors = library.authors(side.scope())?;
+        let is_there = authors.iter().any(|author| author.id == id);
+        Ok(if is_there {
+            side.author(&id)
+        } else {
+            side.authors().to_owned()
+        })
     })
     .await?;
     Ok(Redirect::to(&list))

@@ -1,11 +1,11 @@
 {% extends "list.html" %}
-{% block heading %}Books{% endblock %}
+{% block heading %}{% if tab.side.is_hidden() %}Hidden books{% else %}Books{% endif %}{% endblock %}
 {% block content %}
-    {% if summary.deferred > 0 %}
-    <p class="notice">Skipped {{ summary.deferred }} item{{ summary.deferred|pluralize }} that may still be copying. Volans will check again in 1 to 2 minutes.</p>
+    {% if deferred > 0 %}
+    <p class="notice">Skipped {{ deferred }} item{{ deferred|pluralize }} that may still be copying. Volans will check again in 1 to 2 minutes.</p>
     {% endif %}
-    {% if summary.issues > 0 %}
-    <p class="notice">{{ summary.issues }} item{{ summary.issues|pluralize }} could not be added. <a href="/issues">Show details</a></p>
+    {% if issues > 0 %}
+    <p class="notice">{{ issues }} item{{ issues|pluralize }} could not be added. <a href="{{ tab.side.issues() }}">Show details</a></p>
     {% endif %}
     {% if !resume.is_empty() %}
     <section class="resume" aria-labelledby="resume">
@@ -18,7 +18,7 @@
     <section aria-labelledby="all">
       <h2 id="all">All books</h2>
       {% if works.is_empty() %}
-      <p>No books yet. Put a folder of images or a PDF in your library, then rescan.</p>
+      <p>{% if tab.side.is_hidden() %}No hidden books.{% else %}No books yet. Put a folder of images or a PDF in your library, then rescan.{% endif %}</p>
       {% else %}
       <ul class="hang">
         {% for work in works %}{% include "card.html" %}{% endfor %}
