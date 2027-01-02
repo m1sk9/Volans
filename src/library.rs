@@ -3,7 +3,7 @@ use crate::media::{self, FileKind, ImageKind};
 use crate::natural::NaturalKey;
 use crate::scan::{self, Page, Pdf, Scan};
 use crate::search::{self, Hits};
-use crate::store::{self, Entry, Scope, Store};
+use crate::store::{self, Changed, Entry, Scope, Store};
 use crate::thumb::{self, Size};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -188,8 +188,14 @@ impl Library {
         ))
     }
 
-    /// Hides or shows an author with every work. Returns whether there is one.
-    pub fn set_author_hidden(&self, id: &str, hidden: bool) -> Result<bool, Error> {
+    /// Hides or shows an author with every work, or takes `back` what that did
+    /// by returning to `hidden`. `None` when there is no such author.
+    pub fn set_author_hidden(
+        &self,
+        id: &str,
+        hidden: bool,
+        back: Option<&Changed>,
+    ) -> Result<Option<Changed>, Error> {
         // One lock for both, or a scan could rename the folder in between.
         let mut store = self.store();
         let folders = store.hidden_folders()?;
@@ -203,10 +209,15 @@ impl Library {
             .into_iter()
             .find(|name| self.authors_key.id(Some(name)) == id)
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        store.set_folder_hidden(name, hidden)?;
-        Ok(true)
+        Ok(Some(match back {
+            Some(back) => {
+                store.take_back(back, name, hidden)?;
+                Changed::default()
+            }
+            None => store.set_folder_hidden(name, hidden)?,
+        }))
     }
 
     /// Whether this is the ID shared by the works that are in no folder.

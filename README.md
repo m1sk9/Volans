@@ -106,7 +106,8 @@ Searches the names of books, folders and files. Words separated by spaces must a
 A hidden book, or every book of a hidden author, is only under **Hidden**, and in a search that includes hidden books. It is left out of the books, the authors and their numbers of books, **Continue reading**, all other searches, and the list of files that could not be added.
 
 - Keeps a book hidden when it is renamed, moved, changed or away for a while
-- Hides a copy of a hidden book too, as it may be on the way to another folder; show the copy to have it in the lists
+- Hides a copy of a hidden book too, as it may be on the way to another folder; show the copy to have it in the lists. The same goes for a book with the same content that was already there, once it is renamed or moved
+- Shows the original too, if it was missing while you showed the copy and comes back later
 - Hides the books added or moved to the folder of a hidden author later, from the scan that finds them
 - Shows a single book of a hidden author again when you ask for it, and keeps it shown until it leaves the folder or is away for a while
 - Shows all books of an author when the author is shown again, even those hidden one by one before
@@ -117,7 +118,7 @@ A book that is renamed and changed at the same time becomes a different book, wh
 
 Hiding is for tidiness, not for protection: a hidden book still opens at its own address, for everybody who may use Volans.
 
-**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. What you hide turns pale and stays until you press **Done**, so the same button can take it back. The books under **No author** can only be hidden one by one.
+**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Taking back an author leaves the books that were hidden before it hidden. The books under **No author** can only be hidden one by one.
 
 **Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
 

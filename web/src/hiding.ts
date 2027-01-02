@@ -39,6 +39,20 @@ export class Changes {
   }
 }
 
+/** What a request changed, as the server answers it. Sent back as it is to take that back. */
+export interface Changed {
+  works: string[];
+  folder: boolean;
+}
+
+/** `null` for anything but such an answer. */
+export function changedOf(answer: unknown): Changed | null {
+  const { works, folder } = (answer ?? {}) as Partial<Changed>;
+  const isChanged =
+    Array.isArray(works) && works.every((id) => typeof id === "string") && typeof folder === "boolean";
+  return isChanged ? { works, folder } : null;
+}
+
 /** What a button does next. `again`: it takes back what it did before. */
 export function labelOf(isHidden: boolean, again: boolean, name = ""): string {
   return [isHidden ? "Show" : "Hide", name, again ? "again" : ""].filter(Boolean).join(" ");
@@ -58,7 +72,7 @@ export function reportOf(name: string, hide: boolean, status: number): string {
 }
 
 function outcomeOf(hide: boolean, status: number): string {
-  if (status === 204) {
+  if (status === 200) {
     return hide ? "Hidden:" : "Shown again:";
   }
   const failed = `Failed to ${hide ? "hide" : "show"}.`;
