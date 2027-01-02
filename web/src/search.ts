@@ -319,20 +319,6 @@ window.addEventListener("pagehide", () => {
     trail.comeBack();
   }
 });
-/** Loads the page again after books were hidden or shown. */
-async function renew(): Promise<void> {
-  const { up } = library.dataset;
-  if (up) {
-    // The page of an author is gone with its last book.
-    const request = fetch(location.pathname, { method: "HEAD", redirect: "manual" });
-    if ((await request.catch(() => null))?.status === 404) {
-      location.replace(up);
-      return;
-    }
-  }
-  location.reload();
-}
-
 document.addEventListener("volans:renew", () => {
   const place = look();
   const state = place && places.leave(place);
@@ -341,13 +327,14 @@ document.addEventListener("volans:renew", () => {
     history.scrollRestoration = "manual";
   }
   leaving = true;
-  void renew();
+  // The page of an author that is gone with its last book leads to the authors.
+  location.reload();
 });
 window.addEventListener("pageshow", (event) => {
   if (event.persisted && changes.isStale()) {
     // Not even until the new page is there: what was hidden since is on it.
     document.documentElement.classList.add("stale");
-    void renew();
+    location.reload();
     return;
   }
   // Kept by the browser as it was: the library may have changed since.

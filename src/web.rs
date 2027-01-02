@@ -579,32 +579,30 @@ struct AuthorTemplate {
 async fn author(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
-) -> Result<Html<String>, Failure> {
+) -> Result<Response, Failure> {
     list_author(library, id, Side::Shown).await
 }
 
 async fn hidden_author(
     State(library): State<Arc<Library>>,
     Path(id): Path<String>,
-) -> Result<Html<String>, Failure> {
+) -> Result<Response, Failure> {
     list_author(library, id, Side::Hidden).await
 }
 
-async fn list_author(
-    library: Arc<Library>,
-    id: String,
-    side: Side,
-) -> Result<Html<String>, Failure> {
+async fn list_author(library: Arc<Library>, id: String, side: Side) -> Result<Response, Failure> {
     let authors = blocking(library.clone(), move |library| {
         library.authors(side.scope())
     })
     .await?;
-    let author = authors
-        .into_iter()
-        .find(|author| author.id == id)
-        .ok_or(NOT_FOUND)?;
+    let Some(author) = authors.into_iter().find(|author| author.id == id) else {
+        // Not "not found": going back to an author whose last book was hidden
+        // would end on a page without a way on. And not only for an author that
+        // is on the other side, which would tell that there is one.
+        return Ok(Redirect::to(side.authors()).into_response());
+    };
     let card = |entry| Card::new(&library, entry, Origin::Author(author.id.clone()), &[]);
-    render(&AuthorTemplate {
+    let page = render(&AuthorTemplate {
         name: author_name(&author),
         put: author_put(&author),
         works: author.works.iter().map(card).collect(),
@@ -612,7 +610,8 @@ async fn list_author(
             side,
             view: View::Author(author.id.clone()),
         },
-    })
+    })?;
+    Ok(page.into_response())
 }
 
 #[derive(Deserialize)]

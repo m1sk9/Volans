@@ -47,7 +47,7 @@ A folder that directly contains images is one book, and so is a PDF file. Folder
 - Shows each author with the number of books and the first cover there is, in natural order
 - Collects the PDFs directly in the library under **No author**, at the end
 - Treats a topmost folder that directly contains images as an author too, with that book among the books of the author
-- Follows the names of the folders: after a rename and a rescan, the author has the new name and a new URL
+- Follows the names of the folders: after a rename and a rescan, the author has the new name and a new URL, and the old one leads to the list of authors
 - Opens an author from the name below a book too, and returns from a book to the author it was opened from
 
 The URL of an author has an ID instead of the name. The IDs are made with a random key, `authors.key` in the folder given to `--data`. If the key is deleted or damaged, Volans makes a new one at the next start, and only the URLs of authors change; if it cannot be read, Volans does not start.
