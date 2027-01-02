@@ -147,7 +147,16 @@ impl App {
     }
 
     async fn search_at(&self, path: &str, query: &str) -> String {
-        let body = format!("q={}", percent_encoded(query));
+        self.ask(path, format!("q={}", percent_encoded(query)))
+            .await
+    }
+
+    async fn search_with(&self, path: &str, query: &str, hidden: &str) -> String {
+        let query = percent_encoded(query);
+        self.ask(path, format!("q={query}&hidden={hidden}")).await
+    }
+
+    async fn ask(&self, path: &str, body: String) -> String {
         let request = request(Method::POST, path)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(body))
@@ -1896,4 +1905,70 @@ async fn skipped_items_are_counted_on_their_own_side() {
     assert_eq!(summary.deferred, 5);
     assert!(app.html("/").await.contains("Skipped 3 items"));
     assert!(app.html("/hidden").await.contains("Skipped 2 items"));
+}
+
+#[tokio::test]
+async fn a_search_includes_hidden_books_only_on_request() {
+    let app = App::new();
+    app.add_pdf("架空/海の本.pdf", &pdf_body());
+    app.add_book("架空/海の絵/一");
+    let before = app.search("海").await;
+    assert!(!before.contains("Hidden") && !before.contains("class=\"tag"));
+    let id = app.hide("架空/海の本.pdf").await;
+
+    let shown = app.search("海").await;
+    assert!(!shown.contains("海の本") && !shown.contains(&id) && !shown.contains("Hidden"));
+    assert!(shown.contains("(1)"));
+    for (body, includes) in [("1", true), ("0", false), ("", false), ("true", false)] {
+        let html = app.search_with("/search", "海", body).await;
+        assert_eq!(html.contains(&id), includes, "{body}");
+        assert_eq!(html == shown, !includes, "{body}");
+    }
+    let hidden = app.search("海").await;
+    let only = app.search_with("/hidden/search", "海", "1").await;
+    assert_eq!(hidden, shown);
+    assert!(only.contains(&id) && !only.contains("海の絵") && !only.contains("class=\"tag"));
+}
+
+#[tokio::test]
+async fn hidden_books_and_their_files_are_marked_among_shown_ones() {
+    let app = App::new();
+    app.add_book("架空/海");
+    fs::write(app.root.path().join("架空/海/wave.png"), picture(31, 40)).unwrap();
+    app.rescan();
+    app.add_book("別の棚/山");
+    fs::write(app.root.path().join("別の棚/山/wave.png"), picture(32, 40)).unwrap();
+    app.rescan();
+    app.hide("架空/海").await;
+
+    let marks = async |query: &str| {
+        let html = app.search_with("/search", query, "1").await;
+        let items: Vec<_> = html.split("<li").skip(1).map(str::to_owned).collect();
+        let mark = |item: &String| {
+            let spoken = item.contains("<span class=\"tag vh\">Hidden: </span>");
+            let seen = item.contains("<span class=\"tag\" aria-hidden=\"true\"><svg");
+            assert_eq!(spoken, seen);
+            let author = item.contains("/hidden/authors/");
+            assert_eq!(author, seen);
+            (item.contains("架空"), seen)
+        };
+        items.iter().map(mark).collect::<Vec<_>>()
+    };
+    for query in ["棚", "架空", "wave"] {
+        let marks = marks(query).await;
+        assert!(!marks.is_empty(), "{query}");
+        assert!(marks.iter().all(|(hidden, marked)| hidden == marked));
+    }
+    assert_eq!(marks("wave").await.len(), 2);
+}
+
+#[tokio::test]
+async fn hidden_books_can_be_included_only_from_the_shown_side() {
+    let app = App::new();
+    let html = app.html("/").await;
+    assert!(html.contains("Include hidden books") && !html.contains("checked"));
+    assert!(app.html("/authors").await.contains("Include hidden books"));
+    for path in ["/hidden", "/hidden/authors"] {
+        assert!(!app.html(path).await.contains("Include hidden books"));
+    }
 }

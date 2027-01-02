@@ -12,6 +12,8 @@ export interface Search {
   /** The page it was made on. */
   path: string;
   query: string;
+  /** Whether it looked for hidden books too. */
+  hidden: boolean;
   scroll: number;
   /** The link of the book in the result used last, even if its author was opened. */
   chosen: string | null;
@@ -43,6 +45,7 @@ function isSearch(value: unknown): value is Search {
     LIST.test(search.path) &&
     typeof search.query === "string" &&
     search.query.trim() !== "" &&
+    typeof search.hidden === "boolean" &&
     typeof search.scroll === "number" &&
     (search.chosen === null || typeof search.chosen === "string") &&
     (search.followed === null || typeof search.followed === "string") &&

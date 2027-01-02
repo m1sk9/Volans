@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Changes, labelOf, reportOf } from "../src/hiding.ts";
+import { Changes, authorOn, labelOf, reportOf } from "../src/hiding.ts";
 
 function browser() {
   const values = new Map<string, string>();
@@ -59,4 +59,11 @@ test("only the answer of a change that was made counts as done", () => {
     assert.equal(report.startsWith("Failed to hide.") && report.endsWith("“Sea”"), true);
     assert.equal(report.includes(reason), true);
   }
+});
+
+test("the author of a book leads to the side where the book is", () => {
+  assert.equal(authorOn("/authors/1", true), "/hidden/authors/1");
+  assert.equal(authorOn("/hidden/authors/1", true), "/hidden/authors/1");
+  assert.equal(authorOn("/hidden/authors/1", false), "/authors/1");
+  assert.equal(authorOn("/authors/1", false), "/authors/1");
 });

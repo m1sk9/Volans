@@ -22,6 +22,7 @@ const SEARCH: Search = {
   id: ID,
   path: "/",
   query: "made up",
+    hidden: false,
   scroll: 120,
   chosen: `/works/a?search=${ID}`,
   followed: null,

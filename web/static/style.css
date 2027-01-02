@@ -120,6 +120,13 @@ th { border: 0; color: var(--soft); font-weight: 400; }
 .hang .work .item { display: grid; grid-template-rows: var(--h) auto; }
 .hang .art, .hang .paper { align-self: end; }
 
+.include { display: flex; align-items: center; gap: 10px; width: fit-content; min-height: 44px; margin-top: 16px; cursor: pointer; }
+.include input { width: 18px; height: 18px; margin: 0; accent-color: var(--ink); }
+.include:not([hidden]) + #results section:first-of-type h2 { margin-top: 20px; }
+.tag:not(.vh) { display: inline-flex; flex: none; align-items: center; gap: 4px; border: 1px solid currentColor; border-radius: 3px; padding: 0 6px; color: var(--ink); font-size: 12px; font-weight: 600; }
+.hang .tag:not(.vh) { margin: 4px 0; }
+.no-thumbs .hang .tag:not(.vh) { margin: 0; }
+.tag .icon { width: 14px; height: 14px; stroke-width: 2; }
 #results h2:first-child, #results section:first-child h2, #library section:first-child:not(.resume) h2 { margin-top: 36px; }
 .files { max-width: 760px; }
 .files .item { display: flex; align-items: center; gap: 20px; border-top: 1px solid var(--rule); padding: 12px 0; }
@@ -135,7 +142,9 @@ th { border: 0; color: var(--soft); font-weight: 400; }
 /* The way out of it stays in sight on a long list. */
 .picking .tabs { position: sticky; top: 0; z-index: 3; background: var(--wall); }
 .picking { scroll-padding-top: 60px; }
-#help { max-width: 52em; }
+#help, .aside { max-width: 52em; }
+.aside { display: none; margin-top: 8px; color: var(--soft); }
+.picking .aside { display: block; }
 .put { display: none; }
 .picking .put { display: grid; }
 /* On the corner of the cover, where it moves nothing when it appears. */

@@ -20,10 +20,13 @@ const input = element("q", HTMLInputElement);
 const results = element("results", HTMLElement);
 const library = element("library", HTMLElement);
 const found = element("found", HTMLElement);
+const include = document.getElementById("include");
+/** Not on the hidden side, where a search finds nothing else. */
+const withHidden = include?.querySelector("input") ?? null;
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** `null` after a failure, so that the same words can be tried again. */
-let asked: string | null = "";
+let asked: { query: string; hidden: boolean } | null = { query: "", hidden: false };
 
 const trail = new SearchTrail(new SearchMemory(() => sessionStorage), history, location.pathname);
 const places = new PlaceMemory(() => sessionStorage);
@@ -53,6 +56,9 @@ function display(content: Node[] | null, announcement = ""): void {
   results.replaceChildren(...(content ?? []));
   results.hidden = content === null;
   library.hidden = content !== null;
+  if (include) {
+    include.hidden = content === null;
+  }
   found.textContent = announcement;
 }
 
@@ -63,12 +69,19 @@ function fail(reason: string): void {
   display([notice], reason);
 }
 
+function setWithHidden(checked: boolean): void {
+  if (withHidden) {
+    withHidden.checked = checked;
+  }
+}
+
 /** What the page shows without a search. */
 function showLibrary(): void {
   clearTimeout(timer);
   settled = false;
-  asked = "";
+  asked = { query: "", hidden: false };
   input.value = "";
+  setWithHidden(false);
   history.scrollRestoration = "auto";
   display(null);
 }
@@ -137,20 +150,21 @@ function addSearch(id: string): void {
 async function ask(back?: Search): Promise<void> {
   clearTimeout(timer);
   const query = input.value.trim();
-  if (query === asked) {
+  const hidden = withHidden?.checked ?? false;
+  if (query === asked?.query && hidden === asked.hidden) {
     return;
   }
-  asked = query;
+  asked = { query, hidden };
   if (!query) {
     leaveSearch();
     return;
   }
-  const { search, signal } = trail.ask(query, back, before.place);
+  const { search, signal } = trail.ask(query, back, before.place, hidden);
   try {
     // In the body, because a URL ends up in histories and logs.
     const response = await fetch(form.action, {
       method: "POST",
-      body: new URLSearchParams({ q: query }),
+      body: new URLSearchParams({ q: query, ...(hidden && { hidden: "1" }) }),
       signal,
       // Cloudflare Access sends whoever is no longer signed in to another site.
       redirect: "manual",
@@ -198,7 +212,18 @@ input.addEventListener("input", (event) => {
     return;
   }
   clearTimeout(timer);
+  // Not with the delay: what is typed next may come before, as a new search.
+  if (!input.value.trim()) {
+    setWithHidden(false);
+  }
   timer = setTimeout(() => void ask(), DELAY);
+});
+withHidden?.addEventListener("change", () => {
+  // A slow answer must not keep the hidden books on the screen.
+  if (!withHidden.checked) {
+    results.hidden = true;
+  }
+  void ask();
 });
 input.addEventListener("compositionend", () => {
   clearTimeout(timer);
@@ -289,7 +314,7 @@ window.addEventListener("popstate", () => {
     // An answer still on its way would be shown on the entry of the list.
     clearTimeout(timer);
     trail.stop();
-    location.reload();
+    reload();
   } else if (!trail.current) {
     trail.returned();
     // The browser does not scroll to an entry whose place is kept here.
@@ -319,6 +344,11 @@ window.addEventListener("pagehide", () => {
     trail.comeBack();
   }
 });
+function reload(): void {
+  trail.reload();
+  location.reload();
+}
+
 /** Loads the page again after books were hidden or shown. */
 async function renew(): Promise<void> {
   const { up } = library.dataset;
@@ -330,7 +360,7 @@ async function renew(): Promise<void> {
       return;
     }
   }
-  location.reload();
+  reload();
 }
 
 document.addEventListener("volans:renew", () => {
@@ -352,7 +382,7 @@ window.addEventListener("pageshow", (event) => {
   }
   // Kept by the browser as it was: the library may have changed since.
   if (event.persisted && (trail.current || wasLeft(history.state))) {
-    location.reload();
+    reload();
   } else if (event.persisted) {
     // Nobody else would take these, and a later list must not go there.
     places.arrive(location.pathname, "navigate", null);
@@ -369,6 +399,7 @@ if (left) {
   library.hidden = true;
   history.scrollRestoration = "manual";
   input.value = left.query;
+  setWithHidden(left.hidden);
   void ask(left);
 } else if (place) {
   history.replaceState({ place: place.id }, "");

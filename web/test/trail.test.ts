@@ -95,8 +95,8 @@ class Tab {
     }
   }
 
-  ask(query: string): Asking {
-    return this.trail.ask(query);
+  ask(query: string, hidden = false): Asking {
+    return this.trail.ask(query, undefined, null, hidden);
   }
 
   answer({ search, signal }: Asking): void {
@@ -105,8 +105,12 @@ class Tab {
     }
   }
 
-  search(query: string): void {
-    this.answer(this.ask(query));
+  search(query: string, hidden = false): void {
+    this.answer(this.ask(query, hidden));
+  }
+
+  get includesHidden(): boolean | undefined {
+    return this.trail.current?.hidden;
   }
 
   /** Empties the search box. */
@@ -426,4 +430,48 @@ test("a result opened in another tab does not move this one", () => {
   tab.search("wave");
   tab.trail.open("/works/a", null, 50, true, place(50));
   assert.equal(tab.trail.current?.place, null);
+});
+
+test("returning to a search includes hidden books as before", () => {
+  const tab = new Tab();
+  tab.search("wave", true);
+  for (const leave of [() => tab.openBook(), () => tab.openAuthor(X)]) {
+    leave();
+    tab.go(-1);
+    assert.equal(tab.words, "wave");
+    assert.equal(tab.includesHidden, true);
+  }
+  tab.openBook();
+  tab.escape();
+  assert.equal(tab.includesHidden, true);
+});
+
+test("a new search does not include hidden books", () => {
+  const tab = new Tab();
+  tab.search("wave", true);
+  tab.end();
+  tab.search("wave");
+  assert.equal(tab.includesHidden, false);
+});
+
+test("loading the page again keeps the words but not the hidden books", () => {
+  const tab = new Tab();
+  tab.search("wave", true);
+  tab.reload();
+  assert.equal(tab.words, "wave");
+  assert.equal(tab.includesHidden, false);
+  // Nor do they come back with the next book.
+  tab.openBook();
+  tab.go(-1);
+  assert.equal(tab.includesHidden, false);
+});
+
+test("a page that loads itself again keeps the hidden books, only once", () => {
+  const tab = new Tab();
+  tab.search("wave", true);
+  tab.trail.reload();
+  tab.reload();
+  assert.equal(tab.includesHidden, true);
+  tab.reload();
+  assert.equal(tab.includesHidden, false);
 });

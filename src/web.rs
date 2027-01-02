@@ -353,6 +353,8 @@ struct Card {
     cover: Option<Size>,
     undrawn: Undrawn,
     hidden: bool,
+    /// Whether hidden and shown works are in one list, and have to be told apart.
+    mixed: bool,
     from: Origin,
 }
 
@@ -387,6 +389,7 @@ impl Card {
             cover: entry.cover,
             undrawn: Undrawn::new([entry]),
             hidden: entry.hidden,
+            mixed: false,
             from,
         }
     }
@@ -618,6 +621,7 @@ async fn list_author(
 #[derive(Deserialize)]
 struct SearchBody {
     q: String,
+    hidden: Option<String>,
 }
 
 struct FileRow {
@@ -632,6 +636,7 @@ struct FileRow {
 #[template(path = "search.html")]
 struct SearchTemplate {
     query: String,
+    mixed: bool,
     works: Vec<Card>,
     files: Vec<FileRow>,
     files_left_out: usize,
@@ -639,22 +644,26 @@ struct SearchTemplate {
 
 async fn search(
     State(library): State<Arc<Library>>,
-    Form(SearchBody { q }): Form<SearchBody>,
+    Form(SearchBody { q, hidden }): Form<SearchBody>,
 ) -> Result<Html<String>, Failure> {
-    find(library, q, Side::Shown).await
+    let scope = match hidden.as_deref() {
+        Some("1") => Scope::All,
+        _ => Scope::Shown,
+    };
+    find(library, q, scope).await
 }
 
 async fn hidden_search(
     State(library): State<Arc<Library>>,
-    Form(SearchBody { q }): Form<SearchBody>,
+    Form(SearchBody { q, .. }): Form<SearchBody>,
 ) -> Result<Html<String>, Failure> {
-    find(library, q, Side::Hidden).await
+    find(library, q, Scope::Hidden).await
 }
 
-async fn find(library: Arc<Library>, q: String, side: Side) -> Result<Html<String>, Failure> {
+async fn find(library: Arc<Library>, q: String, scope: Scope) -> Result<Html<String>, Failure> {
     let terms = search::terms(&q);
     let (terms, hits, entries) = blocking(library.clone(), move |library| {
-        let entries = library.entries(side.scope())?;
+        let entries = library.entries(scope)?;
         let hits = library.search(&terms, &entries)?;
         Ok((terms, hits, entries))
     })
@@ -663,11 +672,16 @@ async fn find(library: Arc<Library>, q: String, side: Side) -> Result<Html<Strin
         .iter()
         .map(|entry| (entry.id.as_str(), entry))
         .collect();
+    let mixed = scope == Scope::All;
     let card = |id: &String| {
         let entry = entries.get(id.as_str())?;
-        Some(Card::new(&library, entry, Origin::Books, &terms))
+        Some(Card {
+            mixed,
+            ..Card::new(&library, entry, Origin::Books, &terms)
+        })
     };
     render(&SearchTemplate {
+        mixed,
         query: q.trim().chars().take(search::MAX_QUERY).collect(),
         works: hits.works.iter().filter_map(card).collect(),
         files: hits

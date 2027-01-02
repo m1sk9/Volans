@@ -1,4 +1,4 @@
-import { Changes, labelOf, reportOf } from "./hiding.ts";
+import { Changes, authorOn, labelOf, reportOf } from "./hiding.ts";
 
 const FOCUS = "volans.picked";
 const PATIENCE = 15_000;
@@ -34,6 +34,25 @@ function buttonsFor(url: string): HTMLElement[] {
   return buttons.filter((button) => button.dataset["put"] === url);
 }
 
+/** Returns whether the list will no longer have the card. */
+function change(card: Element, isHidden: boolean): boolean {
+  const tags = card.querySelectorAll<HTMLElement>(".tag");
+  for (const tag of tags) {
+    tag.hidden = !isHidden;
+  }
+  if (tags.length > 0) {
+    const author = card.querySelector<HTMLAnchorElement>(".by");
+    author?.setAttribute("href", authorOn(author.pathname, isHidden));
+    return false;
+  }
+  const isAway = card.classList.toggle("away");
+  // Not the card: the button is in it, and takes this back.
+  for (const part of card.querySelectorAll<HTMLElement>(".name, .sub")) {
+    part.inert = isAway;
+  }
+  return isAway;
+}
+
 function setHidden(button: HTMLElement, isHidden: boolean): void {
   if (button.hasAttribute("data-hidden") === isHidden) {
     return;
@@ -44,13 +63,9 @@ function setHidden(button: HTMLElement, isHidden: boolean): void {
     return;
   }
   const card = button.closest(".work");
-  const isAway = card?.classList.toggle("away") ?? false;
+  const isAway = card ? change(card, isHidden) : false;
   button.setAttribute("aria-label", labelOf(isHidden, isAway, button.dataset["name"]));
   button.title = labelOf(isHidden, isAway);
-  // Not the card: the button is in it, and takes this back.
-  for (const part of card?.querySelectorAll<HTMLElement>(".name, .sub") ?? []) {
-    part.inert = isAway;
-  }
 }
 
 /** The author of this page, with all of its books. */
