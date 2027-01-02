@@ -125,7 +125,7 @@ Hiding is for tidiness, not for protection: a hidden book still opens at its own
 **Include hidden books**, above the results of a search, looks among the hidden books too and marks those it finds with **Hidden**. It is there whether or not anything is hidden, but not under **Hidden**, where a search finds only hidden books. In **Hide…**, the books in these results stay, and only the mark comes and goes.
 
 - Is off at first, and stays as it is while you change the words, when you return from a book or an author to the results, and when you rescan or press **Done**
-- Goes off when the search ends, with `Esc`, an empty box or another list, and when you reload the page
+- Goes off when the search ends, with `Esc`, an empty box or another list, and when you reload the page, also to sign in again
 
 A list that is open elsewhere shows the change once it is loaded again. Going back in the same browser always loads it again.
 

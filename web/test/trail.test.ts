@@ -466,6 +466,18 @@ test("loading the page again keeps the words but not the hidden books", () => {
   assert.equal(tab.includesHidden, false);
 });
 
+test("a page loaded again to sign in keeps the words but not the hidden books", () => {
+  for (const expired of [false, true]) {
+    const tab = new Tab();
+    tab.search("wave", true);
+    tab.trail.comeBackAnew();
+    tab.expired = expired;
+    tab.reload();
+    assert.equal(tab.words, "wave");
+    assert.equal(tab.includesHidden, false);
+  }
+});
+
 test("a page that loads itself again keeps the hidden books, only once", () => {
   const tab = new Tab();
   tab.search("wave", true);

@@ -187,7 +187,7 @@ async function ask(back?: Search): Promise<void> {
       asked = null;
       show(search);
       // Signing in leads back here as if the page was opened anew.
-      trail.comeBack();
+      trail.comeBackAnew();
       fail("Search failed. Your sign-in may have expired. Reload the page to sign in again.");
       return;
     }

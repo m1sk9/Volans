@@ -180,6 +180,18 @@ export class SearchTrail {
     }
   }
 
+  /**
+   * The next page is this one after a sign-in. Whoever loads the page for it
+   * starts over without hidden books, as with any page loaded by hand.
+   */
+  comeBackAnew(): void {
+    if (this.#current) {
+      this.#current = { ...this.#current, hidden: false };
+      this.#memory.save(this.#current);
+      this.#memory.returnTo(this.#current.id);
+    }
+  }
+
   /** The page is about to load itself again, which is not for somebody to start over. */
   reload(): void {
     const id = this.#stateId();
