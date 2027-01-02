@@ -4,7 +4,7 @@
     <section aria-labelledby="all">
       <h2 class="author" id="all">{{ name }}</h2>
       {% if works.is_empty() %}
-      <p>No books in this folder now. Books added to it later will be hidden.</p>
+      <p>No hidden books in this folder now. Books added to it later will be hidden.</p>
       {% else %}
       <ul class="hang">
         {% for work in works %}{% include "card.html" %}{% endfor %}

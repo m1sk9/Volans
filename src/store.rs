@@ -569,9 +569,29 @@ impl Store {
 
     /// Without what would name a work or an author that the scope leaves out.
     pub fn issues(&self, scope: Scope) -> Result<Vec<Issue>> {
-        let mut issues = issues(&self.connection)?;
-        if issues.is_empty() || scope == Scope::All {
-            return Ok(issues);
+        self.within(scope, issues(&self.connection)?, |issue| {
+            // These are also reported for whole folders and PDFs.
+            let may_be_work =
+                matches!(issue.reason, IssueReason::Unreadable | IssueReason::TooDeep);
+            (&issue.path, may_be_work)
+        })
+    }
+
+    /// How many of these works, known or not, belong to the scope.
+    pub fn count_within(&self, scope: Scope, paths: &[Vec<u8>]) -> Result<usize> {
+        let paths = paths.iter().collect();
+        Ok(self.within(scope, paths, |path| (path, true))?.len())
+    }
+
+    /// `path_of` also tells whether the path may be that of a work.
+    fn within<T>(
+        &self,
+        scope: Scope,
+        mut items: Vec<T>,
+        path_of: impl Fn(&T) -> (&[u8], bool),
+    ) -> Result<Vec<T>> {
+        if items.is_empty() || scope == Scope::All {
+            return Ok(items);
         }
         let mut statement = self
             .connection
@@ -588,8 +608,11 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let folders = self.hidden_folders()?;
         let veil = Veil::new(&folders, &works);
-        issues.retain(|issue| scope.includes(veil.hides(&issue.path)));
-        Ok(issues)
+        items.retain(|item| {
+            let (path, may_be_work) = path_of(item);
+            scope.includes(veil.hides(path, may_be_work))
+        });
+        Ok(items)
     }
 
     /// Returns whether there is such a work.
@@ -1487,5 +1510,20 @@ mod tests {
         };
         store.apply_scan(&broken, 2).unwrap();
         assert_eq!(found(&store, Scope::Shown), ["1.png", "c/y/4.png"]);
+    }
+
+    #[test]
+    fn works_that_were_skipped_are_counted_in_their_scope() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("b/y", 2), work("c/z", 3)];
+        store.apply_scan(&scan(works), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        let id = id_at(&store, "b/y").unwrap();
+        store.set_hidden(&id, true).unwrap();
+        let skipped = ["a/x", "a/new", "b/y", "c/z", "new"].map(|path| path.into());
+        let count = |scope| store.count_within(scope, &skipped).unwrap();
+        assert_eq!(count(Scope::Shown), 2);
+        assert_eq!(count(Scope::Hidden), 3);
+        assert_eq!(count(Scope::All), 5);
     }
 }

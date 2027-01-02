@@ -1,5 +1,5 @@
 use crate::author;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// A work as a scan leaves it.
 #[derive(Debug, Clone, Copy)]
@@ -79,16 +79,18 @@ pub struct Shelved {
     pub missing: bool,
 }
 
-/// Tells which paths would give away a hidden work or author.
+/// Tells which paths would give away a hidden work, author or a folder between them.
 pub struct Veil<'a> {
     works: HashMap<&'a [u8], bool>,
-    authors: HashSet<&'a [u8]>,
+    /// The folders around works, and whether all of those are hidden.
+    around: HashMap<&'a [u8], bool>,
+    rules: &'a [Vec<u8>],
 }
 
 impl<'a> Veil<'a> {
     /// Missing works count too: one whose pages all broke is gone from the
     /// lists, but its files are reported.
-    pub fn new(folders: &'a [Vec<u8>], works: &'a [Shelved]) -> Self {
+    pub fn new(rules: &'a [Vec<u8>], works: &'a [Shelved]) -> Self {
         let (missing, present): (Vec<_>, Vec<_>) = works.iter().partition(|work| work.missing);
         let mut by_path: HashMap<&[u8], bool> = HashMap::new();
         for work in missing {
@@ -96,37 +98,49 @@ impl<'a> Veil<'a> {
         }
         by_path.extend(present.iter().map(|work| (&*work.path, work.hidden)));
 
-        let author = |work: &'a Shelved| author::name(&work.path, work.is_pdf);
-        let mut authors: HashSet<&[u8]> = works
-            .iter()
-            .filter(|work| work.hidden)
-            .filter_map(author)
-            .collect();
-        for shown in present.iter().filter(|work| !work.hidden) {
-            if let Some(name) = author(shown) {
-                authors.remove(name);
-            }
+        let mut around = HashMap::new();
+        for work in works.iter().filter(|work| work.hidden) {
+            around.extend(folders_of(&work.path).map(|folder| (folder, true)));
         }
-        authors.extend(folders.iter().map(Vec::as_slice));
+        for work in present.iter().filter(|work| !work.hidden) {
+            around.extend(folders_of(&work.path).map(|folder| (folder, false)));
+        }
         Self {
             works: by_path,
-            authors,
+            around,
+            rules,
         }
     }
 
-    pub fn hides(&self, path: &[u8]) -> bool {
-        let mut around = Some(path);
-        while let Some(folder) = around {
-            if let Some(hidden) = self.works.get(folder) {
-                return *hidden;
-            }
-            around = folder
-                .iter()
-                .rposition(|&byte| byte == b'/')
-                .map(|end| &folder[..end]);
+    /// `may_be_work`: the path could be that of a new work, and not only of a
+    /// file in one.
+    pub fn hides(&self, path: &[u8], may_be_work: bool) -> bool {
+        let known = self.works.get(path).or_else(|| {
+            let folder = folders_of(path).next().filter(|_| !may_be_work)?;
+            self.works.get(folder)
+        });
+        if let Some(hidden) = known {
+            return *hidden;
         }
-        author::name(path, false).is_some_and(|name| self.authors.contains(name))
+        // Before the works further out: a new one between them and the path
+        // would be hidden.
+        if self.rules.iter().any(|rule| covers(rule, path, false)) {
+            return true;
+        }
+        std::iter::once(path)
+            .chain(folders_of(path))
+            .find_map(|folder| self.works.get(folder).or_else(|| self.around.get(folder)))
+            .is_some_and(|hidden| *hidden)
     }
+}
+
+/// The folders around a path, the nearest one first.
+fn folders_of(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    path.iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, byte)| **byte == b'/')
+        .map(|(end, _)| &path[..end])
 }
 
 #[cfg(test)]
@@ -277,7 +291,7 @@ mod tests {
             .map(|folder| folder.as_bytes().to_vec())
             .collect();
         let veil = Veil::new(&folders, works);
-        let hides = |path: &&&str| veil.hides(path.as_bytes());
+        let hides = |path: &&&str| veil.hides(path.as_bytes(), false);
         paths.iter().filter(hides).copied().collect()
     }
 
@@ -338,5 +352,27 @@ mod tests {
         assert_eq!(hidden_paths(&[], &works, &paths), paths);
         works.push(shelved("a/y", false));
         assert!(hidden_paths(&[], &works, &paths).is_empty());
+    }
+
+    #[test]
+    fn a_folder_with_only_hidden_works_is_not_named() {
+        let mut works = vec![shelved("a/series/1", true), shelved("a/y", false)];
+        let paths = ["a/series/info.txt", "a/series/more/1.png", "a/info.txt"];
+        assert_eq!(hidden_paths(&[], &works, &paths), paths[..2]);
+        works.push(shelved("a/series/2", false));
+        assert!(hidden_paths(&[], &works, &paths).is_empty());
+    }
+
+    #[test]
+    fn a_new_work_inside_a_shown_one_is_hidden_with_its_author() {
+        let works = [shelved("a", false), shelved("a/x", false)];
+        let paths = ["a/1.png", "a/x/1.png", "a/new/1.png", "a/x/new/1.png"];
+        assert_eq!(hidden_paths(&["a"], &works, &paths), paths[2..]);
+
+        let folders = [b"a".to_vec()];
+        let veil = Veil::new(&folders, &works);
+        assert!(veil.hides(b"a/new", true));
+        assert!(!veil.hides(b"a/x", true));
+        assert!(!Veil::new(&[], &works).hides(b"a/new", true));
     }
 }

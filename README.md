@@ -110,6 +110,7 @@ A hidden book, or every book of a hidden author, is only at `/hidden`. It is lef
 - Shows a single book of a hidden author again when you ask for it, and keeps it shown until it leaves the folder or is away for a while
 - Shows all books of an author when the author is shown again, even those hidden one by one before
 - Follows a hidden author to the new name of the folder, if all of its books went there and no shown books are in it; otherwise the books stay hidden, but those added later are shown
+- Leaves a book shown that lies inside the folder of a hidden book; its card still names that folder
 
 A book that is renamed and changed at the same time becomes a different book, which is shown unless its author is hidden.
 
