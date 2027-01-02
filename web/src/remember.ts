@@ -54,6 +54,11 @@ function isSearch(value: unknown): value is Search {
   );
 }
 
+/** A search kept by a version that knew no hidden books did not look for them. */
+function withHidden(value: unknown): unknown {
+  return typeof value === "object" && value !== null ? { hidden: false, ...value } : value;
+}
+
 /**
  * Keeps the last searches of this tab. The words are only here and not in URLs
  * or `history.state`, because the browser writes both to its history.
@@ -110,7 +115,7 @@ export class SearchMemory {
     try {
       const stored = JSON.parse(this.#open().getItem(KEY) ?? "null") as Partial<Stored> | null;
       return {
-        searches: Array.isArray(stored?.searches) ? stored.searches.filter(isSearch) : [],
+        searches: Array.isArray(stored?.searches) ? stored.searches.map(withHidden).filter(isSearch) : [],
         next: typeof stored?.next === "string" ? stored.next : null,
       };
     } catch {
