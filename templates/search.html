@@ -1,4 +1,4 @@
-{% if mixed && !works.is_empty() %}
+{% if mixed && !(works.is_empty() && files.is_empty()) %}
 <p class="aside">Books marked Hidden stay in these results. Press their button to show them everywhere again.</p>
 {% endif %}
 {% if works.is_empty() && files.is_empty() %}

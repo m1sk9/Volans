@@ -2007,6 +2007,25 @@ async fn hidden_books_and_their_files_are_marked_among_shown_ones() {
 }
 
 #[tokio::test]
+async fn results_with_hidden_books_say_what_their_buttons_do_even_for_files_alone() {
+    let app = App::new();
+    app.add_book("架空/海");
+    fs::write(app.root.path().join("架空/海/wave.png"), picture(31, 40)).unwrap();
+    app.rescan();
+    const HELP: &str = "Books marked Hidden stay in these results.";
+
+    for (query, found) in [("海", true), ("wave", true), ("none", false)] {
+        let with_hidden = app.search_with("/search", query, "1").await;
+        assert_eq!(with_hidden.contains(HELP), found, "{query}");
+        assert!(!app.search(query).await.contains(HELP), "{query}");
+        let hidden_side = app.search_with("/hidden/search", query, "1").await;
+        assert!(!hidden_side.contains(HELP), "{query}");
+    }
+    let files = app.search_with("/search", "wave", "1").await;
+    assert!(!files.contains("Books and folders matching"));
+}
+
+#[tokio::test]
 async fn hidden_books_can_be_included_only_from_the_shown_side() {
     let app = App::new();
     let html = app.html("/").await;
