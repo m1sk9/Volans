@@ -1782,6 +1782,20 @@ async fn hiding_while_searching_and_scanning_does_not_get_stuck() {
 }
 
 #[tokio::test]
+async fn a_hidden_book_copied_before_it_is_removed_never_shows() {
+    let app = App::new();
+    app.add_book("架空/秘密");
+    app.hide("架空/秘密").await;
+
+    app.add_book("別の棚/秘密");
+    assert!(!app.shown_pages("秘密").await.contains("秘密"));
+    fs::remove_dir_all(app.root.path().join("架空")).unwrap();
+    app.rescan();
+    assert!(!app.shown_pages("秘密").await.contains("秘密"));
+    assert!(app.html("/hidden").await.contains("秘密"));
+}
+
+#[tokio::test]
 async fn skipped_items_are_counted_on_their_own_side() {
     let app = App::new();
     app.add_book("架空/一巻");

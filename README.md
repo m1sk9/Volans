@@ -106,10 +106,11 @@ Searches the names of books, folders and files. Words separated by spaces must a
 A hidden book, or every book of a hidden author, is only at `/hidden`. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
 
 - Keeps a book hidden when it is renamed, moved, changed or away for a while
+- Hides a copy of a hidden book too, as it may be on the way to another folder; show the copy to have it in the lists
 - Hides the books added or moved to the folder of a hidden author later, from the scan that finds them
 - Shows a single book of a hidden author again when you ask for it, and keeps it shown until it leaves the folder or is away for a while
 - Shows all books of an author when the author is shown again, even those hidden one by one before
-- Follows a hidden author to the new name of the folder, if all of its books went there and no shown books are in it; otherwise the books stay hidden, but those added later are shown
+- Follows a hidden author to the new name of the folder, if all of its books went there and no shown books are in it; otherwise the books stay hidden, but those added later are shown. This is so when all books were copied to the new folder before the old one was removed
 - Leaves a book shown that lies inside the folder of a hidden book; its card still names that folder
 
 A book that is renamed and changed at the same time becomes a different book, which is shown unless its author is hidden.

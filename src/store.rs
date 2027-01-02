@@ -5,7 +5,7 @@ use crate::scan::{Content, Fingerprint, Issue, IssueReason, Page, Pdf, Previous,
 use crate::search;
 use crate::thumb::{MAX_PIXELS, Size};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 const SCHEMA_V1: &str = "
@@ -270,6 +270,22 @@ impl Store {
             })
         };
 
+        // A copy whose original is removed later, and a work that `reconcile` took
+        // for another one with the same content, would be shown otherwise.
+        let hidden: HashSet<Fingerprint> = rows
+            .iter()
+            .zip(&known)
+            .chain(kept.iter().map(|(row, known)| (row, known)))
+            .filter(|(row, _)| row.hidden)
+            .map(|(_, known)| known.fingerprint)
+            .collect();
+        let hides = |work: &Work, owner: Option<&Known>| {
+            let is_same = owner.is_some_and(|known| {
+                !known.missing && known.path == work.path && known.fingerprint == work.fingerprint
+            });
+            !is_same && (hidden.contains(&work.fingerprint) || enters(work, owner))
+        };
+
         let transaction = self.connection.transaction()?;
         let before = transaction.total_changes();
         let mut stays = vec![false; known.len()];
@@ -290,7 +306,7 @@ impl Store {
         }
         for (work, owner) in scan.works.iter().zip(&owners) {
             match *owner {
-                None => insert_work(&transaction, work, enters(work, None), now)?,
+                None => insert_work(&transaction, work, hides(work, None), now)?,
                 Some(at) => {
                     let (known, row) = (&known[at], &rows[at]);
                     if known.missing
@@ -315,7 +331,7 @@ impl Store {
                                 kind_of(work),
                                 pdf.map(|pdf| pdf.size),
                                 pdf.map(|pdf| pdf.mtime_ns),
-                                enters(work, Some(known)),
+                                hides(work, Some(known)),
                             ],
                         )?;
                     }
@@ -1510,6 +1526,130 @@ mod tests {
         };
         store.apply_scan(&broken, 2).unwrap();
         assert_eq!(found(&store, Scope::Shown), ["1.png", "c/y/4.png"]);
+    }
+
+    /// Each scan leaves no hidden content in sight.
+    fn hidden_after(before: &[(&str, u8, bool)], scans: &[&[(&str, u8)]]) -> Vec<String> {
+        let (_data, mut store) = open();
+        let works = before.iter().map(|(path, content, _)| work(path, *content));
+        store.apply_scan(&scan(works.collect()), 1).unwrap();
+        for (path, _, _) in before.iter().filter(|(_, _, hidden)| *hidden) {
+            let id = id_at(&store, path).unwrap();
+            store.set_hidden(&id, true).unwrap();
+        }
+        for found in scans {
+            let works = found.iter().map(|(path, content)| work(path, *content));
+            store.apply_scan(&scan(works.collect()), 2).unwrap();
+        }
+        paths(&store, Scope::Hidden)
+    }
+
+    #[test]
+    fn a_copy_of_a_hidden_work_stays_hidden_after_the_original_is_gone() {
+        let before = [("a/x", 1, true), ("a/y", 2, false)];
+        let copied: &[(&str, u8)] = &[("a/x", 1), ("a/y", 2), ("b/x", 1)];
+        assert_eq!(hidden_after(&before, &[copied]), ["a/x", "b/x"]);
+        let gone: &[(&str, u8)] = &[("a/y", 2), ("b/x", 1)];
+        assert_eq!(hidden_after(&before, &[copied, gone]), ["b/x"]);
+    }
+
+    #[test]
+    fn a_hidden_work_whose_place_is_taken_stays_hidden_elsewhere() {
+        let before = [("a/x", 1, true)];
+        let hidden = hidden_after(&before, &[&[("a/old", 1), ("a/x", 2)]]);
+        assert!(hidden.contains(&"a/old".to_owned()));
+    }
+
+    #[test]
+    fn a_hidden_work_taken_for_a_shown_one_with_the_same_content_stays_hidden() {
+        let before = [("a/x", 1, false), ("c/x", 1, true)];
+        assert_eq!(hidden_after(&before, &[&[("d/x", 1)]]), ["d/x"]);
+    }
+
+    #[test]
+    fn hidden_content_put_in_the_place_of_a_shown_work_stays_hidden() {
+        let before = [("a/x", 1, true), ("b/y", 2, false)];
+        let hidden = hidden_after(&before, &[&[("a/x", 1), ("b/y", 1)]]);
+        assert_eq!(hidden, ["a/x", "b/y"]);
+        // And where a shown one with the same content was before.
+        let before = [("a/x", 1, false), ("c/x", 1, true)];
+        let scans: [&[(&str, u8)]; 2] = [&[("c/x", 1)], &[("a/x", 1), ("c/x", 1)]];
+        assert_eq!(hidden_after(&before, &scans), ["a/x", "c/x"]);
+    }
+
+    #[test]
+    fn a_shown_work_with_the_content_of_a_hidden_one_stays_shown_in_its_place() {
+        let before = [("a/x", 1, false), ("c/x", 1, true)];
+        let same: &[(&str, u8)] = &[("a/x", 1), ("c/x", 1)];
+        assert_eq!(hidden_after(&before, &[same, same]), ["c/x"]);
+    }
+
+    #[test]
+    fn a_shown_copy_whose_file_is_only_touched_stays_shown() {
+        let (_data, mut store) = open();
+        let works = vec![pdf("a/x.pdf", 1), pdf("b/x.pdf", 1)];
+        store.apply_scan(&scan(works.clone()), 1).unwrap();
+        let id = id_at(&store, "a/x.pdf").unwrap();
+        store.set_hidden(&id, true).unwrap();
+
+        let touched = works.into_iter().map(|work| Work {
+            content: Content::Pdf(Pdf {
+                size: 1,
+                mtime_ns: 2,
+            }),
+            ..work
+        });
+        store.apply_scan(&scan(touched.collect()), 2).unwrap();
+        assert_eq!(paths(&store, Scope::Shown), ["b/x.pdf"]);
+    }
+
+    #[test]
+    fn a_copy_of_a_hidden_work_the_scan_could_not_judge_is_hidden() {
+        let (_data, mut store) = open();
+        store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
+        let id = id_at(&store, "a/x").unwrap();
+        store.set_hidden(&id, true).unwrap();
+        let copied = Scan {
+            deferred: vec![b"a/x".to_vec()],
+            ..scan(vec![work("b/x", 1)])
+        };
+        store.apply_scan(&copied, 2).unwrap();
+        assert_eq!(paths(&store, Scope::Hidden), ["a/x", "b/x"]);
+    }
+
+    #[test]
+    fn a_hidden_folder_copied_while_it_is_still_there_stays_hidden() {
+        let (_data, mut store) = open();
+        let works = vec![work("a/x", 1), work("a/y", 2)];
+        store.apply_scan(&scan(works.clone()), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+
+        let in_part = [works, vec![work("b/x", 1)]].concat();
+        store.apply_scan(&scan(in_part), 2).unwrap();
+        assert!(store.entries(Scope::Shown).unwrap().is_empty());
+        assert_eq!(folders(&store), ["a"]);
+
+        let whole = vec![work("b/x", 1), work("b/y", 2)];
+        store.apply_scan(&scan(whole), 3).unwrap();
+        assert!(store.entries(Scope::Shown).unwrap().is_empty());
+        assert_eq!(folders(&store), ["b"]);
+    }
+
+    #[test]
+    fn a_folder_copied_whole_before_it_was_removed_keeps_its_rule() {
+        let (_data, mut store) = open();
+        store.apply_scan(&scan(vec![work("a/x", 1)]), 1).unwrap();
+        store.set_folder_hidden(b"a", true).unwrap();
+        for works in [
+            vec![work("a/x", 1), work("b/x", 1)],
+            vec![work("b/x", 1)],
+            vec![work("b/x", 1), work("b/new", 2)],
+        ] {
+            store.apply_scan(&scan(works), 2).unwrap();
+            assert_eq!(folders(&store), ["a"]);
+        }
+        assert_eq!(paths(&store, Scope::Hidden), ["b/x"]);
+        assert_eq!(paths(&store, Scope::Shown), ["b/new"]);
     }
 
     #[test]

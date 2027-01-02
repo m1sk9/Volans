@@ -58,8 +58,8 @@ pub fn follow(folder: &[u8], places: &[Place], left: &[&[u8]]) -> Option<Vec<u8>
     if before != after {
         return None;
     }
-    // Not any work from elsewhere: a slow copy reaches the new folder over
-    // several scans, and the works that came first are hidden already.
+    // Not any work from elsewhere: a copy that takes longer than a scan reaches
+    // the new folder in parts, and those that came first are hidden already.
     let is_shared = places.iter().any(|place| {
         !place.hidden
             && covers(target, place.to, place.is_pdf)
