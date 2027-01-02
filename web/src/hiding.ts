@@ -60,24 +60,44 @@ export function labelOf(isHidden: boolean, again: boolean, name = ""): string {
 
 /**
  * What to say after asking to hide or to show. The status is 0 without an answer.
- * The name is at the end, where a long one cuts nothing else off.
+ * Only what was done is named, at the end, where a long name cuts nothing off.
  */
 export function reportOf(name: string, hide: boolean, status: number): string {
-  return `${outcomeOf(hide, status)} “${name}”`;
-}
-
-function outcomeOf(hide: boolean, status: number): string {
   if (status === 200) {
-    return hide ? "Hidden:" : "Shown again:";
+    return `${hide ? "Hidden:" : "Shown again:"} “${name}”`;
   }
   const failed = `Failed to ${hide ? "hide" : "show"}.`;
   switch (status) {
     case 404:
-      return `${failed} It is no longer in the library:`;
+      return `${failed} It is no longer in the library.`;
     case 302:
     case 403:
-      return `${failed} Your sign-in may have expired. Reload the page to sign in again:`;
+      return `${failed} Your sign-in may have expired. Reload the page to sign in again.`;
     default:
-      return `${failed} Check that the server is running:`;
+      return `${failed} Check that the server is running.`;
+  }
+}
+
+/**
+ * Runs one job after another, in the order they were added. Requests sent side
+ * by side could arrive, or be answered, in another order than they were asked
+ * in: a book and then its author would end as the author and then the book.
+ */
+export class Line {
+  #last: Promise<unknown> = Promise.resolve();
+  #waiting = 0;
+
+  /** A job that throws does not hold up those after it. */
+  add<T>(job: () => Promise<T>): Promise<T> {
+    this.#waiting += 1;
+    const done = this.#last.then(job).finally(() => {
+      this.#waiting -= 1;
+    });
+    this.#last = done.catch(() => {});
+    return done;
+  }
+
+  get isBusy(): boolean {
+    return this.#waiting > 0;
   }
 }

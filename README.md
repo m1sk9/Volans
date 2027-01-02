@@ -118,7 +118,7 @@ A book that is renamed and changed at the same time becomes a different book, wh
 
 Hiding is for tidiness, not for protection: a hidden book still opens at its own address, for everybody who may use Volans.
 
-**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Taking back an author leaves the books that were hidden before it hidden. The books under **No author** can only be hidden one by one.
+**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. The rows of files that a search has found have the button of their book. What you hide turns pale and stays until you press **Done**, so the same button can take it back. Taking back an author leaves the books that were hidden before it hidden, and taking back a shown author hides only what it had shown. Until **Done**, the buttons are all there is to press: books and authors do not open. If hiding or showing fails, **Done** keeps the list as it is, with the reason. The books under **No author** can only be hidden one by one.
 
 **Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
 
