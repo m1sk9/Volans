@@ -103,7 +103,7 @@ Searches the names of books, folders and files. Words separated by spaces must a
 
 ### Hidden Books
 
-A hidden book, or every book of a hidden author, is only at `/hidden`. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
+A hidden book, or every book of a hidden author, is only under **Hidden**. It is left out of the books, the authors and their numbers of books, **Continue reading**, the search, and the list of files that could not be added.
 
 - Keeps a book hidden when it is renamed, moved, changed or away for a while
 - Hides the books added or moved to the folder of a hidden author later, from the scan that finds them
@@ -115,12 +115,11 @@ A book that is renamed and changed at the same time becomes a different book, wh
 
 Hiding is for tidiness, not for protection: a hidden book still opens at its own address, for everybody who may use Volans.
 
-There are no buttons for it yet. Books and authors are hidden with a request that has the ID from their address, and shown again with `false`:
+**Hide…** at the right end of the tabs puts a button on every book and author, and another for the whole author on the page of an author. What you hide turns pale and stays until you press **Done**, so the same button can take it back. The books under **No author** can only be hidden one by one.
 
-```shell
-curl --json '{"hidden": true}' http://127.0.0.1:4870/api/works/<id>/hidden
-curl --json '{"hidden": true}' http://127.0.0.1:4870/api/authors/<id>/hidden
-```
+**Hidden**, next to **Books** and **Authors**, opens the hidden books, which have their own authors and search. **Show…** there works like **Hide…**. The tab asks before it opens, so that a slip of the finger shows nothing; it does not ask for a password.
+
+A list that is open elsewhere shows the change once it is loaded again. Going back in the same browser always loads it again.
 
 ### Reading
 
