@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0](https://github.com/m1sk9/Volans/compare/v0.5.0...v0.6.0) (2027-01-02)
+
+
+### Features
+
+* keep hidden books out of the lists and the search ([#19](https://github.com/m1sk9/Volans/issues/19)) ([9bf7749](https://github.com/m1sk9/Volans/commit/9bf77491027ee7bd34747e65adb21649dbf57ef5)), refs [#18](https://github.com/m1sk9/Volans/issues/18)
+* **web:** hide and show books and authors from the lists ([#20](https://github.com/m1sk9/Volans/issues/20)) ([0f09acc](https://github.com/m1sk9/Volans/commit/0f09accbb5b86e055eb8bad31af736cd73a08876)), refs [#18](https://github.com/m1sk9/Volans/issues/18)
+* **web:** include hidden books in a search on request ([#21](https://github.com/m1sk9/Volans/issues/21)) ([62d174b](https://github.com/m1sk9/Volans/commit/62d174bfcbd2972effcadcacf231250597ed7b39)), refs [#18](https://github.com/m1sk9/Volans/issues/18)
+
 ## [0.5.0](https://github.com/m1sk9/Volans/compare/v0.4.0...v0.5.0) (2026-12-31)
 
 
